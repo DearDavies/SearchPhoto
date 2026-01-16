@@ -227,11 +227,17 @@ def find_matches(no: str) -> list[dict]:
             continue
         if token not in name.lower():
             continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
         item = items.get(name)
         if not item:
-            item = {"name": name, "slip": False, "face": False}
+            item = {"name": name, "slip": False, "face": False, "mtime": mtime}
             items[name] = item
             ordered.append(item)
+        if mtime is not None and (item.get("mtime") is None or mtime > item["mtime"]):
+            item["mtime"] = mtime
         if ext in SLIP_EXTS:
             item["slip"] = True
         elif ext in FACE_EXTS:
@@ -261,6 +267,8 @@ HTML_PAGE = r"""
     .list-item{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border:1px solid #eee; border-radius:8px; margin-top:8px; cursor:pointer;}
     .list-item:hover{background:#f7f7f7;}
     .item-name{font-size:14px; word-break:break-all;}
+    .item-meta{display:flex; flex-direction:column; align-items:flex-end; gap:4px;}
+    .item-time{font-size:12px; color:#666;}
     .badge{display:inline-block; font-size:12px; color:#555; border:1px solid #ddd; border-radius:999px; padding:2px 6px; margin-left:6px;}
   </style>
 </head>
@@ -327,7 +335,8 @@ function renderList(items){
     const badges = [];
     if(item.slip) badges.push('<span class="badge">底单</span>');
     if(item.face) badges.push('<span class="badge">人脸</span>');
-    row.innerHTML = `<div class="item-name">${escapeHtml(item.name)}</div><div>${badges.join("")}</div>`;
+    const timeText = item.mtime ? new Date(item.mtime * 1000).toLocaleString() : "";
+    row.innerHTML = `<div class="item-name">${escapeHtml(item.name)}</div><div class="item-meta"><div class="item-time">${escapeHtml(timeText)}</div><div>${badges.join("")}</div></div>`;
     row.addEventListener('click', () => showItem(item));
     listBody.appendChild(row);
   });
