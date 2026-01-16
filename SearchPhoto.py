@@ -17,9 +17,9 @@ ROOT_DIR = r"D:\BaiduSyncdisk\底单照片"             # 照片根目录（里�
 EVERYTHING_DLL = r"C:\Program Files (x86)\Everything64.dll"  # 改成你的 Everything64.dll 实际路径
 PORT = 8080
 
-# 访问控制（强烈建议！你有人脸照）
-BASIC_AUTH_USER = "admin"
-BASIC_AUTH_PASS = "1"
+# 访问控制（用户名、密码）
+BASIC_AUTH_USER = "ysw"
+BASIC_AUTH_PASS = "123456"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -205,9 +205,9 @@ HTML_PAGE = r"""
   <div id="result" class="card" style="display:none;">
     <div id="rtitle"></div>
     <div style="margin-top:10px;">
-      <div class="muted">底单（jpeg/jpg）</div>
+      <div class="muted">底单</div>
       <img id="slip" />
-      <div class="muted" style="margin-top:10px;">人脸（png）</div>
+      <div class="muted" style="margin-top:10px;">人脸</div>
       <img id="face" />
     </div>
   </div>
