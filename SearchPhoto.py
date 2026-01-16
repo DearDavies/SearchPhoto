@@ -16,6 +16,10 @@ from flask import Flask, request, Response, abort, send_file
 ROOT_DIR = r"D:\BaiduSyncdisk\底单照片"             # 照片根目录（里面按日期子文件夹归档）
 EVERYTHING_DLL = r"C:\Program Files (x86)\Everything64.dll"  # 改成你的 Everything64.dll 实际路径
 PORT = 8080
+MIN_NO_LEN = 4
+SLIP_EXTS = {"jpeg", "jpg", "jpe"}
+FACE_EXTS = {"png"}
+ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 
 # 访问控制（用户名、密码）
 BASIC_AUTH_USER = "ysw"
@@ -131,35 +135,109 @@ class EverythingSDK:
 
         return path
 
+    def query_paths(self, search: str, max_results: int | None = None) -> list[str]:
+        with EVERY_LOCK:
+            self.dll.Everything_Reset()
+            self.dll.Everything_SetSearchW(search)
+            self.dll.Everything_SetRequestFlags(EVERYTHING_REQUEST_FULL_PATH_AND_FILE_NAME)
+            self.dll.Everything_SetSort(EVERYTHING_SORT_DATE_MODIFIED_DESCENDING)
+            if max_results is not None:
+                self.dll.Everything_SetMax(max_results)
+
+            ok = self._query(True)
+            if not ok:
+                err = int(self.dll.Everything_GetLastError())
+                msg = ERROR_TEXT.get(err, f"æœªçŸ¥é”™è¯¯ç ï¼š{err}")
+                raise RuntimeError(f"Everything æŸ¥è¯¢å¤±è´¥ï¼š{msg}")
+
+            n = int(self.dll.Everything_GetNumResults())
+            if n <= 0:
+                return []
+
+            buf = ctypes.create_unicode_buffer(4096)
+            paths = []
+            root = os.path.abspath(ROOT_DIR)
+            for i in range(n):
+                self.dll.Everything_GetResultFullPathNameW(i, buf, 4096)
+                path = buf.value
+                try:
+                    if os.path.commonpath([os.path.abspath(path), root]) != root:
+                        continue
+                except Exception:
+                    continue
+                paths.append(path)
+
+        return paths
+
 
 SDK = EverythingSDK(EVERYTHING_DLL)
 
 
-def _build_query(filename_with_ext: str) -> str:
+def _build_query(no: str, ext: str) -> str:
     # 搜索语法：
     # - path: 表示匹配完整路径+文件名（而不是仅文件名）:contentReference[oaicite:14]{index=14}
     # - file: 只匹配文件
     # - nocase: 忽略大小写（你的 SF/JT/YT 等前缀更稳）
     # - wfn: wholefilename 精确匹配整文件名 :contentReference[oaicite:15]{index=15}
-    return f'file: nocase: path: {_root_term()} wfn:{filename_with_ext}'
+    safe_no = (no or "").strip().replace('"', "")
+    return f'file: nocase: path: {_root_term()} wfn:{safe_no}.{ext}'
+
+
+def _build_query_any(no: str) -> str:
+    safe_no = (no or "").strip().replace('"', "")
+    return f'file: nocase: path: {_root_term()} *{safe_no}*'
 
 
 def find_slip_and_face(no: str) -> tuple[str | None, str | None]:
     no = (no or "").strip()
-    if not no:
+    if not no or len(no) < MIN_NO_LEN:
         return None, None
 
     # 底单：你说是 jpeg，但保险起见同时兼容 jpg/jpe
     slip = None
-    for ext in ("jpeg", "jpg", "jpe"):
-        slip = SDK.query_first_path(_build_query(f"{no}.{ext}"))
+    for ext in SLIP_EXTS:
+        slip = SDK.query_first_path(_build_query(no, ext))
         if slip:
             break
 
     # 人脸：png
-    face = SDK.query_first_path(_build_query(f"{no}.png"))
+    face = None
+    for ext in FACE_EXTS:
+        face = SDK.query_first_path(_build_query(no, ext))
+        if face:
+            break
 
     return slip, face
+
+
+def find_matches(no: str) -> list[dict]:
+    no = (no or "").strip()
+    if not no or len(no) < MIN_NO_LEN:
+        return []
+
+    paths = SDK.query_paths(_build_query_any(no))
+    token = no.lower()
+    items = {}
+    ordered = []
+    for path in paths:
+        base = os.path.basename(path)
+        name, ext = os.path.splitext(base)
+        ext = ext.lower().lstrip(".")
+        if ext not in ALLOWED_EXTS:
+            continue
+        if token not in name.lower():
+            continue
+        item = items.get(name)
+        if not item:
+            item = {"name": name, "slip": False, "face": False}
+            items[name] = item
+            ordered.append(item)
+        if ext in SLIP_EXTS:
+            item["slip"] = True
+        elif ext in FACE_EXTS:
+            item["face"] = True
+
+    return ordered
 
 
 HTML_PAGE = r"""
@@ -180,6 +258,10 @@ HTML_PAGE = r"""
     .ok{color:#0a7;}
     .bad{color:#c00;}
     video{width:min(520px, 100%); border-radius:10px; border:1px solid #ddd;}
+    .list-item{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border:1px solid #eee; border-radius:8px; margin-top:8px; cursor:pointer;}
+    .list-item:hover{background:#f7f7f7;}
+    .item-name{font-size:14px; word-break:break-all;}
+    .badge{display:inline-block; font-size:12px; color:#555; border:1px solid #ddd; border-radius:999px; padding:2px 6px; margin-left:6px;}
   </style>
 </head>
 <body>
@@ -202,6 +284,11 @@ HTML_PAGE = r"""
     </div>
   </div>
 
+  <div id="list" class="card" style="display:none;">
+    <div class="muted">按时间排序，点击条目查看</div>
+    <div id="listBody"></div>
+  </div>
+
   <div id="result" class="card" style="display:none;">
     <div id="rtitle"></div>
     <div style="margin-top:10px;">
@@ -219,34 +306,73 @@ const resultEl = document.getElementById('result');
 const rtitle = document.getElementById('rtitle');
 const slipImg = document.getElementById('slip');
 const faceImg = document.getElementById('face');
+const listEl = document.getElementById('list');
+const listBody = document.getElementById('listBody');
 
 function setStatus(text, cls="muted"){
   statusEl.className = cls;
   statusEl.textContent = text;
 }
 
+function renderList(items){
+  listBody.innerHTML = "";
+  if(!items || !items.length){
+    listEl.style.display="none";
+    return;
+  }
+  listEl.style.display="block";
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = "list-item";
+    const badges = [];
+    if(item.slip) badges.push('<span class="badge">底单</span>');
+    if(item.face) badges.push('<span class="badge">人脸</span>');
+    row.innerHTML = `<div class="item-name">${escapeHtml(item.name)}</div><div>${badges.join("")}</div>`;
+    row.addEventListener('click', () => showItem(item));
+    listBody.appendChild(row);
+  });
+}
+
+function showItem(item){
+  resultEl.style.display="block";
+  rtitle.innerHTML = `<b>单号：</b>${escapeHtml(item.name)}`;
+  slipImg.src = item.slip ? `/img/slip/${encodeURIComponent(item.name)}?t=${Date.now()}` : "";
+  faceImg.src = item.face ? `/img/face/${encodeURIComponent(item.name)}?t=${Date.now()}` : "";
+  if(!item.slip) slipImg.alt = "未找到底单照片";
+  else slipImg.alt = "";
+  if(!item.face) faceImg.alt = "未找到人脸照片";
+  else faceImg.alt = "";
+}
+
 function go(){
   const no = (noEl.value || "").trim();
+  if(no && no.length < 4){ setStatus("单号至少输入4位", "bad"); return; }
   if(!no){ setStatus("请输入单号", "bad"); return; }
+  listEl.style.display="none";
+  resultEl.style.display="none";
   setStatus("查询中…");
   fetch(`/api/search?no=${encodeURIComponent(no)}`)
     .then(r => r.json())
     .then(data => {
       if(!data.ok){
+        listEl.style.display="none";
         resultEl.style.display="none";
         setStatus(data.msg || "未找到", "bad");
         return;
       }
-      setStatus("找到结果", "ok");
-      resultEl.style.display="block";
-      rtitle.innerHTML = `<b>单号：</b>${escapeHtml(no)}`;
-      slipImg.src = data.slip ? `/img/slip/${encodeURIComponent(no)}?t=${Date.now()}` : "";
-      faceImg.src = data.face ? `/img/face/${encodeURIComponent(no)}?t=${Date.now()}` : "";
-      if(!data.slip) slipImg.alt = "未找到底单照片";
-      if(!data.face) faceImg.alt = "未找到人脸照片";
+      const items = data.matches || [];
+      renderList(items);
+      if(items.length === 1){
+        showItem(items[0]);
+        setStatus("找到1个结果", "ok");
+      }else{
+        resultEl.style.display="none";
+        setStatus(`找到${items.length}个结果，请选择`, "ok");
+      }
     })
     .catch(e => setStatus("查询失败：" + e, "bad"));
 }
+
 
 noEl.addEventListener('keydown', (e)=>{ if(e.key==='Enter') go(); });
 
@@ -325,24 +451,29 @@ def home():
 @app.route("/api/search")
 def api_search():
     no = (request.args.get("no") or "").strip()
+    if no and len(no) < MIN_NO_LEN:
+        return {"ok": False, "msg": "单号至少输入4位"}
     if not no:
         return {"ok": False, "msg": "缺少单号参数 no"}
 
     try:
-        slip, face = find_slip_and_face(no)
+        matches = find_matches(no)
     except Exception as e:
         return {"ok": False, "msg": f"Everything 查询失败：{e}"}
 
-    if not slip and not face:
+    if not matches:
         return {"ok": False, "msg": "未找到该单号对应的照片（请确认 Everything 能搜到该文件名）"}
 
-    return {"ok": True, "slip": bool(slip), "face": bool(face)}
+    return {"ok": True, "matches": matches, "count": len(matches)}
 
 
 @app.route("/img/<kind>/<no>")
 def get_img(kind: str, no: str):
     if kind not in ("slip", "face"):
         abort(404)
+    no = (no or "").strip()
+    if len(no) < MIN_NO_LEN:
+        abort(400)
 
     try:
         slip, face = find_slip_and_face(no)
