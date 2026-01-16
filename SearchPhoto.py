@@ -7,6 +7,8 @@
 import os
 import threading
 import ctypes
+import re
+from datetime import date, datetime
 from ctypes import wintypes
 from flask import Flask, request, Response, abort, send_file
 
@@ -20,6 +22,14 @@ MIN_NO_LEN = 4
 SLIP_EXTS = {"jpeg", "jpg", "jpe"}
 FACE_EXTS = {"png"}
 ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
+DATE_LOG_CACHE = {}
+DATE_LOG_LOCK = threading.Lock()
+
+DATE_RE_SEP = re.compile(r"(\d{4})[./-](\d{1,2})[./-](\d{1,2})")
+DATE_RE_COMPACT = re.compile(r"(\d{4})(\d{2})(\d{2})")
+TIME_RE = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?")
+LEADING_INDEX_RE = re.compile(r"^\((\d+)\)")
+LEADING_INDEX_RE2 = re.compile(r"^\[(\d+)\]")
 
 # 访问控制（用户名、密码）
 BASIC_AUTH_USER = "ysw"
@@ -185,7 +195,219 @@ def _build_query(no: str, ext: str) -> str:
 
 def _build_query_any(no: str) -> str:
     safe_no = (no or "").strip().replace('"', "")
-    return f'file: nocase: path: {_root_term()} *{safe_no}*'
+    return f'file: nocase: path: {_root_term()} *{safe_no}.*'
+
+
+def _parse_date_from_string(text: str) -> date | None:
+    if not text:
+        return None
+    match = DATE_RE_SEP.search(text)
+    if not match:
+        match = DATE_RE_COMPACT.search(text)
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _parse_datetime_from_line(line: str, date_hint: date | None) -> datetime | None:
+    if not line:
+        return None
+    parsed_date = _parse_date_from_string(line) or date_hint
+    if not parsed_date:
+        return None
+    match = TIME_RE.search(line)
+    if match:
+        try:
+            hour = int(match.group(1))
+            minute = int(match.group(2))
+            second = int(match.group(3) or 0)
+        except ValueError:
+            return None
+    else:
+        hour = minute = second = 0
+    try:
+        return datetime(parsed_date.year, parsed_date.month, parsed_date.day, hour, minute, second)
+    except ValueError:
+        return None
+
+
+def _read_text_lines(path: str) -> list[str]:
+    for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "gbk", "gb2312"):
+        try:
+            with open(path, "r", encoding=enc) as handle:
+                return handle.read().splitlines()
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            return []
+    try:
+        with open(path, "r", errors="ignore") as handle:
+            return handle.read().splitlines()
+    except OSError:
+        return []
+
+
+def _find_log_file(dir_path: str) -> tuple[str | None, date | None]:
+    try:
+        names = [name for name in os.listdir(dir_path) if name.lower().endswith(".txt")]
+    except OSError:
+        return None, None
+    if not names:
+        return None, None
+
+    folder_name = os.path.basename(dir_path)
+    folder_date = _parse_date_from_string(folder_name)
+    if folder_date:
+        for name in names:
+            if os.path.splitext(name)[0] == folder_name:
+                return os.path.join(dir_path, name), folder_date
+
+    for name in names:
+        name_date = _parse_date_from_string(name)
+        if name_date:
+            return os.path.join(dir_path, name), name_date
+
+    return os.path.join(dir_path, names[0]), folder_date
+
+
+def _extract_tracking_from_line(line: str) -> str | None:
+    if not line:
+        return None
+    match = re.search(r"[A-Za-z]{1,3}\d{6,}", line)
+    if match:
+        return match.group(0)
+    numbers = re.findall(r"\d{6,}", line)
+    if not numbers:
+        return None
+    return max(numbers, key=len)
+
+
+def _candidate_tokens(name: str) -> set[str]:
+    tokens: set[str] = set()
+    if not name:
+        return tokens
+    base = name.strip()
+    if base:
+        tokens.add(base)
+    stripped = LEADING_INDEX_RE.sub("", base).strip()
+    if stripped:
+        tokens.add(stripped)
+    stripped = LEADING_INDEX_RE2.sub("", base).strip()
+    if stripped:
+        tokens.add(stripped)
+    for token in re.findall(r"[A-Za-z]{1,3}\d{6,}", base):
+        tokens.add(token)
+    for token in re.findall(r"\d{6,}", base):
+        tokens.add(token)
+    return {token.lower() for token in tokens if token}
+
+
+def _extract_token_and_index(name: str) -> tuple[str | None, int | None]:
+    if not name:
+        return None, None
+    base = name.strip()
+    index = None
+    match = LEADING_INDEX_RE.match(base) or LEADING_INDEX_RE2.match(base)
+    if match:
+        try:
+            index = int(match.group(1))
+        except ValueError:
+            index = None
+        base = base[match.end():].strip()
+    token = _extract_tracking_from_line(base)
+    if token:
+        return token.lower(), index
+    token = _extract_tracking_from_line(name)
+    if token:
+        return token.lower(), index
+    return None, index
+
+
+def _parse_log_line(line: str, date_hint: date | None) -> tuple[str | None, datetime | None]:
+    if not line:
+        return None, None
+    parts = [part.strip() for part in re.split(r"[,，]", line) if part.strip()]
+    if len(parts) >= 2:
+        token = _extract_tracking_from_line(parts[0])
+        dt = _parse_datetime_from_line(parts[1], date_hint)
+        if not dt and len(parts) >= 3:
+            dt = _parse_datetime_from_line(f"{parts[1]} {parts[2]}", date_hint)
+        if dt:
+            return token.lower() if token else None, dt
+    dt = _parse_datetime_from_line(line, date_hint)
+    token = _extract_tracking_from_line(line)
+    return (token.lower() if token else None, dt)
+
+
+def _get_log_info(dir_path: str) -> dict:
+    cached = DATE_LOG_CACHE.get(dir_path)
+    if cached is not None:
+        return cached
+    with DATE_LOG_LOCK:
+        cached = DATE_LOG_CACHE.get(dir_path)
+        if cached is not None:
+            return cached
+        log_path, date_hint = _find_log_file(dir_path)
+        if not log_path:
+            info = {"entries": [], "token_map": {}}
+            DATE_LOG_CACHE[dir_path] = info
+            return info
+        lines = _read_text_lines(log_path)
+        entries: list[tuple[str, float]] = []
+        token_entries: dict[str, list[float]] = {}
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            token, dt = _parse_log_line(line, date_hint)
+            if not dt:
+                continue
+            ts = dt.timestamp()
+            entries.append((line.lower(), ts))
+            if token:
+                token_entries.setdefault(token, []).append(ts)
+        info = {"entries": entries, "token_entries": token_entries}
+        DATE_LOG_CACHE[dir_path] = info
+        return info
+
+
+def _lookup_log_time(
+    log_info: dict,
+    token: str | None,
+    index: int | None,
+    tokens: set[str],
+) -> float | None:
+    token_entries = log_info.get("token_entries", {})
+    if token:
+        times = token_entries.get(token)
+        if times:
+            if index is None:
+                return times[0]
+            if 0 <= index < len(times):
+                return times[index]
+            return times[-1]
+
+    best = None
+    if tokens:
+        for token_key in tokens:
+            times = token_entries.get(token_key)
+            if times:
+                ts = times[-1]
+                if best is None or ts > best:
+                    best = ts
+        if best is not None:
+            return best
+
+    entries = log_info.get("entries", [])
+    for line, ts in entries:
+        for token_key in tokens:
+            if token_key in line:
+                if best is None or ts > best:
+                    best = ts
+    return best
 
 
 def find_slip_and_face(no: str) -> tuple[str | None, str | None]:
@@ -219,18 +441,29 @@ def find_matches(no: str) -> list[dict]:
     token = no.lower()
     items = {}
     ordered = []
+    log_cache: dict[str, dict] = {}
     for path in paths:
         base = os.path.basename(path)
         name, ext = os.path.splitext(base)
         ext = ext.lower().lstrip(".")
         if ext not in ALLOWED_EXTS:
             continue
-        if token not in name.lower():
+        if not name.lower().endswith(token):
             continue
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            mtime = None
+        dir_path = os.path.dirname(path)
+        log_info = log_cache.get(dir_path)
+        if log_info is None:
+            log_info = _get_log_info(dir_path)
+            log_cache[dir_path] = log_info
+        name_token, name_index = _extract_token_and_index(name)
+        log_ts = _lookup_log_time(log_info, name_token, name_index, _candidate_tokens(name))
+        if log_ts is None:
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                mtime = None
+        else:
+            mtime = log_ts
         item = items.get(name)
         if not item:
             item = {"name": name, "slip": False, "face": False, "mtime": mtime}
@@ -243,6 +476,7 @@ def find_matches(no: str) -> list[dict]:
         elif ext in FACE_EXTS:
             item["face"] = True
 
+    ordered.sort(key=lambda item: (item.get("mtime") is None, -(item.get("mtime") or 0)))
     return ordered
 
 
