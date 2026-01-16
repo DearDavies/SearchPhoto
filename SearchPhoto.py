@@ -1,0 +1,367 @@
+# photo_lookup_everything.py
+# 手机网页按单号查：底单 jpeg/jpg + 人脸 png
+# 查找引擎：Everything SDK (Everything64.dll)
+#
+# 重要：Everything 必须在后台运行（否则 IPC 错误）:contentReference[oaicite:5]{index=5}
+
+import os
+import threading
+import ctypes
+from ctypes import wintypes
+from flask import Flask, request, Response, abort, send_file
+
+# ======================
+# 配置区（按需改这里）
+# ======================
+ROOT_DIR = r"D:\BaiduSyncdisk\底单照片"             # 照片根目录（里面按日期子文件夹归档）
+EVERYTHING_DLL = r"C:\Program Files (x86)\Everything64.dll"  # 改成你的 Everything64.dll 实际路径
+PORT = 8080
+
+# 访问控制（强烈建议！你有人脸照）
+BASIC_AUTH_USER = "admin"
+BASIC_AUTH_PASS = "1"
+
+# ======================
+# Everything SDK 常量（来自 voidtools 文档/示例）
+# ======================
+EVERYTHING_REQUEST_FULL_PATH_AND_FILE_NAME = 0x00000004  # :contentReference[oaicite:6]{index=6}
+EVERYTHING_SORT_DATE_MODIFIED_DESCENDING = 14            # :contentReference[oaicite:7]{index=7}
+
+# Everything_Query 的常见错误码（用于提示）
+ERROR_TEXT = {
+    0: "OK",
+    1: "EVERYTHING_ERROR_CREATETHREAD",
+    2: "EVERYTHING_ERROR_REGISTERCLASSEX",
+    3: "EVERYTHING_ERROR_CREATEWINDOW",
+    4: "EVERYTHING_ERROR_IPC（IPC 不可用：请确认 Everything 正在后台运行）",
+    5: "EVERYTHING_ERROR_MEMORY",
+}
+
+app = Flask(__name__)
+
+EVERY_LOCK = threading.Lock()  # SDK 是全局状态，必须加锁避免并发互相覆盖
+
+
+def _is_auth_ok(req) -> bool:
+    if not BASIC_AUTH_USER:
+        return True
+    auth = req.authorization
+    return bool(auth and auth.username == BASIC_AUTH_USER and auth.password == BASIC_AUTH_PASS)
+
+
+@app.before_request
+def require_basic_auth():
+    if not _is_auth_ok(request):
+        return Response("Auth required", 401, {"WWW-Authenticate": 'Basic realm="photo-lookup"'})
+
+
+def _root_term() -> str:
+    # Everything 搜索里包含路径可限制结果在该文件夹中；有空格时需要引号 :contentReference[oaicite:8]{index=8}
+    root = os.path.abspath(ROOT_DIR)
+    if not root.endswith("\\"):
+        root += "\\"
+    return f'"{root}"'
+
+
+class EverythingSDK:
+    def __init__(self, dll_path: str):
+        if not os.path.isfile(dll_path):
+            raise FileNotFoundError(f"找不到 DLL：{dll_path}")
+
+        self.dll = ctypes.WinDLL(dll_path)
+
+        # 绑定函数签名
+        self.dll.Everything_Reset.argtypes = []
+        self.dll.Everything_SetSearchW.argtypes = [wintypes.LPCWSTR]
+        self.dll.Everything_SetRequestFlags.argtypes = [wintypes.DWORD]
+        self.dll.Everything_SetSort.argtypes = [wintypes.DWORD]
+        self.dll.Everything_SetMax.argtypes = [wintypes.DWORD]
+
+        # QueryW：官方 Python 示例用的 Everything_QueryW(1) :contentReference[oaicite:9]{index=9}
+        if hasattr(self.dll, "Everything_QueryW"):
+            self._query = self.dll.Everything_QueryW
+        else:
+            # 兜底：部分环境可能只有 Everything_Query
+            self._query = self.dll.Everything_Query
+        self._query.argtypes = [wintypes.BOOL]
+        self._query.restype = wintypes.BOOL  # 成功/失败 :contentReference[oaicite:10]{index=10}
+
+        self.dll.Everything_GetNumResults.argtypes = []
+        self.dll.Everything_GetNumResults.restype = wintypes.DWORD
+
+        self.dll.Everything_GetLastError.argtypes = []
+        self.dll.Everything_GetLastError.restype = wintypes.DWORD
+
+        self.dll.Everything_GetResultFullPathNameW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+        ]
+        self.dll.Everything_GetResultFullPathNameW.restype = wintypes.DWORD
+
+    def query_first_path(self, search: str) -> str | None:
+        # SDK 内部是“全局搜索状态”，必须串行
+        with EVERY_LOCK:
+            self.dll.Everything_Reset()  # 重置状态 :contentReference[oaicite:11]{index=11}
+            self.dll.Everything_SetSearchW(search)
+            self.dll.Everything_SetRequestFlags(EVERYTHING_REQUEST_FULL_PATH_AND_FILE_NAME)
+            self.dll.Everything_SetSort(EVERYTHING_SORT_DATE_MODIFIED_DESCENDING)  # 最新修改的优先 :contentReference[oaicite:12]{index=12}
+            self.dll.Everything_SetMax(1)
+
+            ok = self._query(True)  # 等待结果 :contentReference[oaicite:13]{index=13}
+            if not ok:
+                err = int(self.dll.Everything_GetLastError())
+                msg = ERROR_TEXT.get(err, f"未知错误码：{err}")
+                raise RuntimeError(f"Everything 查询失败：{msg}")
+
+            n = int(self.dll.Everything_GetNumResults())
+            if n <= 0:
+                return None
+
+            buf = ctypes.create_unicode_buffer(4096)
+            self.dll.Everything_GetResultFullPathNameW(0, buf, 4096)
+            path = buf.value
+
+        # 额外安全校验：确保结果确实在 ROOT_DIR 下
+        try:
+            if os.path.commonpath([os.path.abspath(path), os.path.abspath(ROOT_DIR)]) != os.path.abspath(ROOT_DIR):
+                return None
+        except Exception:
+            return None
+
+        return path
+
+
+SDK = EverythingSDK(EVERYTHING_DLL)
+
+
+def _build_query(filename_with_ext: str) -> str:
+    # 搜索语法：
+    # - path: 表示匹配完整路径+文件名（而不是仅文件名）:contentReference[oaicite:14]{index=14}
+    # - file: 只匹配文件
+    # - nocase: 忽略大小写（你的 SF/JT/YT 等前缀更稳）
+    # - wfn: wholefilename 精确匹配整文件名 :contentReference[oaicite:15]{index=15}
+    return f'file: nocase: path: {_root_term()} wfn:{filename_with_ext}'
+
+
+def find_slip_and_face(no: str) -> tuple[str | None, str | None]:
+    no = (no or "").strip()
+    if not no:
+        return None, None
+
+    # 底单：你说是 jpeg，但保险起见同时兼容 jpg/jpe
+    slip = None
+    for ext in ("jpeg", "jpg", "jpe"):
+        slip = SDK.query_first_path(_build_query(f"{no}.{ext}"))
+        if slip:
+            break
+
+    # 人脸：png
+    face = SDK.query_first_path(_build_query(f"{no}.png"))
+
+    return slip, face
+
+
+HTML_PAGE = r"""
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>单号照片查询</title>
+  <style>
+    body{font-family:system-ui, -apple-system, Segoe UI, Roboto, Arial; margin:14px; }
+    .row{display:flex; gap:10px; flex-wrap:wrap;}
+    input{font-size:18px; padding:10px; width:min(520px, 100%);}
+    button{font-size:16px; padding:10px 14px;}
+    .card{border:1px solid #ddd; border-radius:10px; padding:10px; margin-top:12px;}
+    img{max-width:100%; border-radius:10px; border:1px solid #eee;}
+    .muted{color:#666; font-size:13px;}
+    .ok{color:#0a7;}
+    .bad{color:#c00;}
+    video{width:min(520px, 100%); border-radius:10px; border:1px solid #ddd;}
+  </style>
+</head>
+<body>
+  <h2>单号照片查询</h2>
+  <div class="muted">输入单号回车即可。若浏览器支持，可用相机扫码。</div>
+
+  <div class="row" style="margin-top:10px;">
+    <input id="no" placeholder="输入/粘贴单号（如 SFxxxx / JTxxxx）" autocomplete="off"/>
+    <button onclick="go()">查询</button>
+    <button id="scanBtn" onclick="toggleScan()" style="display:none;">扫码</button>
+  </div>
+
+  <div id="status" class="muted" style="margin-top:8px;"></div>
+
+  <div id="scanner" class="card" style="display:none;">
+    <div class="muted">把条码/面单对准镜头，识别后会自动查询。</div>
+    <video id="video" autoplay playsinline></video>
+    <div class="row" style="margin-top:8px;">
+      <button onclick="stopScan()">停止扫码</button>
+    </div>
+  </div>
+
+  <div id="result" class="card" style="display:none;">
+    <div id="rtitle"></div>
+    <div style="margin-top:10px;">
+      <div class="muted">底单（jpeg/jpg）</div>
+      <img id="slip" />
+      <div class="muted" style="margin-top:10px;">人脸（png）</div>
+      <img id="face" />
+    </div>
+  </div>
+
+<script>
+const noEl = document.getElementById('no');
+const statusEl = document.getElementById('status');
+const resultEl = document.getElementById('result');
+const rtitle = document.getElementById('rtitle');
+const slipImg = document.getElementById('slip');
+const faceImg = document.getElementById('face');
+
+function setStatus(text, cls="muted"){
+  statusEl.className = cls;
+  statusEl.textContent = text;
+}
+
+function go(){
+  const no = (noEl.value || "").trim();
+  if(!no){ setStatus("请输入单号", "bad"); return; }
+  setStatus("查询中…");
+  fetch(`/api/search?no=${encodeURIComponent(no)}`)
+    .then(r => r.json())
+    .then(data => {
+      if(!data.ok){
+        resultEl.style.display="none";
+        setStatus(data.msg || "未找到", "bad");
+        return;
+      }
+      setStatus("找到结果", "ok");
+      resultEl.style.display="block";
+      rtitle.innerHTML = `<b>单号：</b>${escapeHtml(no)}`;
+      slipImg.src = data.slip ? `/img/slip/${encodeURIComponent(no)}?t=${Date.now()}` : "";
+      faceImg.src = data.face ? `/img/face/${encodeURIComponent(no)}?t=${Date.now()}` : "";
+      if(!data.slip) slipImg.alt = "未找到底单照片";
+      if(!data.face) faceImg.alt = "未找到人脸照片";
+    })
+    .catch(e => setStatus("查询失败：" + e, "bad"));
+}
+
+noEl.addEventListener('keydown', (e)=>{ if(e.key==='Enter') go(); });
+
+function escapeHtml(s){
+  return s.replace(/[&<>"']/g, m=>({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+}
+
+// ====== 扫码（BarcodeDetector，Chrome/部分安卓支持）======
+let stream = null;
+let scanning = false;
+let detector = null;
+const scanBtn = document.getElementById('scanBtn');
+const scannerBox = document.getElementById('scanner');
+const video = document.getElementById('video');
+
+function supportScan(){
+  return ('BarcodeDetector' in window) && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+}
+if(supportScan()){
+  scanBtn.style.display = "inline-block";
+  detector = new BarcodeDetector({formats: ['code_128','ean_13','ean_8','qr_code','itf','code_39','codabar','upc_a','upc_e']});
+}
+
+async function toggleScan(){
+  if(scanning) stopScan();
+  else startScan();
+}
+async function startScan(){
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio:false });
+    video.srcObject = stream;
+    scannerBox.style.display = "block";
+    scanning = true;
+    setStatus("扫码中…对准条码/二维码", "muted");
+    scanLoop();
+  }catch(e){
+    setStatus("无法打开相机：" + e, "bad");
+  }
+}
+function stopScan(){
+  scanning = false;
+  scannerBox.style.display = "none";
+  if(stream){
+    stream.getTracks().forEach(t=>t.stop());
+    stream = null;
+  }
+  setStatus("已停止扫码", "muted");
+}
+async function scanLoop(){
+  if(!scanning) return;
+  try{
+    const barcodes = await detector.detect(video);
+    if(barcodes && barcodes.length){
+      const raw = (barcodes[0].rawValue || "").trim();
+      if(raw){
+        noEl.value = raw;
+        stopScan();
+        go();
+        return;
+      }
+    }
+  }catch(e){}
+  requestAnimationFrame(scanLoop);
+}
+</script>
+</body>
+</html>
+"""
+
+
+@app.route("/")
+def home():
+    return HTML_PAGE
+
+
+@app.route("/api/search")
+def api_search():
+    no = (request.args.get("no") or "").strip()
+    if not no:
+        return {"ok": False, "msg": "缺少单号参数 no"}
+
+    try:
+        slip, face = find_slip_and_face(no)
+    except Exception as e:
+        return {"ok": False, "msg": f"Everything 查询失败：{e}"}
+
+    if not slip and not face:
+        return {"ok": False, "msg": "未找到该单号对应的照片（请确认 Everything 能搜到该文件名）"}
+
+    return {"ok": True, "slip": bool(slip), "face": bool(face)}
+
+
+@app.route("/img/<kind>/<no>")
+def get_img(kind: str, no: str):
+    if kind not in ("slip", "face"):
+        abort(404)
+
+    try:
+        slip, face = find_slip_and_face(no)
+    except Exception:
+        abort(500)
+
+    path = slip if kind == "slip" else face
+    if not path or not os.path.isfile(path):
+        abort(404)
+
+    return send_file(path, conditional=True)
+
+
+def main():
+    print("[INFO] Everything DLL:", EVERYTHING_DLL)
+    print("[INFO] Root dir:", ROOT_DIR)
+    print(f"[INFO] Serving on 0.0.0.0:{PORT}")
+    app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
+
+
+if __name__ == "__main__":
+    main()

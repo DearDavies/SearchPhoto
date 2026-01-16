@@ -1,0 +1,78 @@
+# ---- Python bytecode / cache ----
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.pyre/
+.ruff_cache/
+.cache/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+ENV/
+.ENV/
+pip-wheel-metadata/
+
+# ---- Packaging / build ----
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+
+# ---- Jupyter / IPython ----
+.ipynb_checkpoints/
+.profile_default/
+
+# ---- Logs ----
+*.log
+logs/
+log/
+
+# ---- Environment variables / secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# ---- Flask / instance / runtime ----
+instance/
+*.sqlite
+*.sqlite3
+*.db
+
+# Flask uploads / static build artifacts (adjust if you want tracked)
+uploads/
+static/dist/
+static/build/
+
+# ---- Coverage / test reports ----
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+nosetests.xml
+test-results/
+pytest.xml
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+
+# ---- IDEs ----
+.vscode/
+.idea/
+*.iml
+
+# ---- Type checking ----
+.pytype/
+
+# ---- Local settings (common pattern) ----
+settings_local.py
+config_local.py
+local_settings.py
