@@ -8,22 +8,10 @@ import os
 import threading
 import ctypes
 import re
+import configparser
 from datetime import date, datetime
 from ctypes import wintypes
 from flask import Flask, request, Response, abort, send_file
-
-# ======================
-# 配置区（按需改这里）
-# ======================
-ROOT_DIR = r"D:\BaiduSyncdisk\底单照片"             # 照片根目录（里面按日期子文件夹归档）
-EVERYTHING_DLL = r"C:\Program Files (x86)\Everything64.dll"  # 改成你的 Everything64.dll 实际路径
-PORT = 8080
-MIN_NO_LEN = 4
-SLIP_EXTS = {"jpeg", "jpg", "jpe"}
-FACE_EXTS = {"png"}
-ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
-DATE_LOG_CACHE = {}
-DATE_LOG_LOCK = threading.Lock()
 
 DATE_RE_SEP = re.compile(r"(\d{4})[./-](\d{1,2})[./-](\d{1,2})")
 DATE_RE_COMPACT = re.compile(r"(\d{4})(\d{2})(\d{2})")
@@ -31,9 +19,75 @@ TIME_RE = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?")
 LEADING_INDEX_RE = re.compile(r"^\((\d+)\)")
 LEADING_INDEX_RE2 = re.compile(r"^\[(\d+)\]")
 
-# 访问控制（用户名、密码）
-BASIC_AUTH_USER = "ysw"
-BASIC_AUTH_PASS = "123456"
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.txt")
+
+
+def _strip_quotes(value: str) -> str:
+    value = (value or "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1].strip()
+    return value
+
+
+def _parse_exts(value: str) -> set[str]:
+    parts = re.split(r"[,\s]+", value or "")
+    return {part.strip().lower() for part in parts if part.strip()}
+
+
+def _load_config(path: str) -> dict:
+    parser = configparser.ConfigParser(interpolation=None)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"配置文件不存在：{path}")
+    parser.read(path, encoding="utf-8")
+    if "config" not in parser:
+        raise ValueError("配置文件缺少 [config] 段")
+
+    cfg = parser["config"]
+
+    def required(key: str) -> str:
+        value = _strip_quotes(cfg.get(key, "")).strip()
+        if not value:
+            raise ValueError(f"配置项 {key} 不能为空")
+        return value
+
+    root_dir = required("ROOT_DIR")
+    everything_dll = required("EVERYTHING_DLL")
+    port = cfg.getint("PORT", fallback=8080)
+    min_no_len = cfg.getint("MIN_NO_LEN", fallback=4)
+    slip_exts = _parse_exts(_strip_quotes(cfg.get("SLIP_EXTS", "jpeg,jpg,jpe")))
+    face_exts = _parse_exts(_strip_quotes(cfg.get("FACE_EXTS", "png")))
+    if not slip_exts:
+        raise ValueError("配置项 SLIP_EXTS 不能为空")
+    if not face_exts:
+        raise ValueError("配置项 FACE_EXTS 不能为空")
+    basic_auth_user = _strip_quotes(cfg.get("BASIC_AUTH_USER", ""))
+    basic_auth_pass = _strip_quotes(cfg.get("BASIC_AUTH_PASS", ""))
+
+    return {
+        "ROOT_DIR": root_dir,
+        "EVERYTHING_DLL": everything_dll,
+        "PORT": port,
+        "MIN_NO_LEN": min_no_len,
+        "SLIP_EXTS": slip_exts,
+        "FACE_EXTS": face_exts,
+        "BASIC_AUTH_USER": basic_auth_user,
+        "BASIC_AUTH_PASS": basic_auth_pass,
+    }
+
+
+_CONFIG = _load_config(CONFIG_PATH)
+ROOT_DIR = _CONFIG["ROOT_DIR"]
+EVERYTHING_DLL = _CONFIG["EVERYTHING_DLL"]
+PORT = _CONFIG["PORT"]
+MIN_NO_LEN = _CONFIG["MIN_NO_LEN"]
+SLIP_EXTS = _CONFIG["SLIP_EXTS"]
+FACE_EXTS = _CONFIG["FACE_EXTS"]
+BASIC_AUTH_USER = _CONFIG["BASIC_AUTH_USER"]
+BASIC_AUTH_PASS = _CONFIG["BASIC_AUTH_PASS"]
+
+ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
+DATE_LOG_CACHE = {}
+DATE_LOG_LOCK = threading.Lock()
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）

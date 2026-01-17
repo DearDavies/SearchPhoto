@@ -1,0 +1,38 @@
+# 配置文件（UTF-8）。
+# 修改本文件后需要重启服务才能生效。
+#
+# 说明：
+# - 使用 [config] 段落与 KEY = VALUE 形式。
+# - 路径建议直接写 Windows 绝对路径（不需要 r"" 前缀）。
+# - 允许使用引号包裹值（单引号/双引号均可），程序会自动去掉。
+# - 多值列表用逗号或空格分隔，大小写不敏感。
+
+[config]
+# 照片根目录。
+# - Everything 搜索范围会被限制在该目录及其子目录。
+# - 建议按日期建子目录（如 2024-01-16 或 20240116），便于归档与日志匹配。
+ROOT_DIR = D:\BaiduSyncdisk\底单照片
+
+# Everything SDK 的 DLL 路径（通常是 Everything64.dll）。
+# - 路径必须存在，否则启动时报错。
+EVERYTHING_DLL = C:\Program Files (x86)\Everything64.dll
+
+# Web 服务端口。
+# - 端口占用时请更换，例如 8081/9000。
+PORT = 8080
+
+# 单号最小长度，用于过滤误输入。
+MIN_NO_LEN = 4
+
+# 底单图片扩展名（小写，不含点号）。
+# - 示例：jpeg, jpg, jpe
+SLIP_EXTS = jpeg, jpg, jpe
+
+# 人脸图片扩展名（小写，不含点号）。
+FACE_EXTS = png
+
+# 访问控制（Basic Auth）。
+# - 若不需要认证，把 BASIC_AUTH_USER 设为空即可禁用。
+# - 建议修改默认密码，避免弱口令。
+BASIC_AUTH_USER = ysw
+BASIC_AUTH_PASS = 123456
