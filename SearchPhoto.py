@@ -9,7 +9,11 @@ import threading
 import ctypes
 import re
 import configparser
-from datetime import date, datetime
+import json
+import socket
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timezone
 from ctypes import wintypes
 from flask import Flask, request, Response, abort, send_file
 
@@ -62,6 +66,8 @@ def _load_config(path: str) -> dict:
         raise ValueError("配置项 FACE_EXTS 不能为空")
     basic_auth_user = _strip_quotes(cfg.get("BASIC_AUTH_USER", ""))
     basic_auth_pass = _strip_quotes(cfg.get("BASIC_AUTH_PASS", ""))
+    worker_update_url = _strip_quotes(cfg.get("WORKER_UPDATE_URL", "")).strip()
+    worker_token = _strip_quotes(cfg.get("WORKER_TOKEN", "")).strip()
 
     return {
         "ROOT_DIR": root_dir,
@@ -72,6 +78,8 @@ def _load_config(path: str) -> dict:
         "FACE_EXTS": face_exts,
         "BASIC_AUTH_USER": basic_auth_user,
         "BASIC_AUTH_PASS": basic_auth_pass,
+        "WORKER_UPDATE_URL": worker_update_url,
+        "WORKER_TOKEN": worker_token,
     }
 
 
@@ -84,6 +92,8 @@ SLIP_EXTS = _CONFIG["SLIP_EXTS"]
 FACE_EXTS = _CONFIG["FACE_EXTS"]
 BASIC_AUTH_USER = _CONFIG["BASIC_AUTH_USER"]
 BASIC_AUTH_PASS = _CONFIG["BASIC_AUTH_PASS"]
+WORKER_UPDATE_URL = _CONFIG["WORKER_UPDATE_URL"]
+WORKER_TOKEN = _CONFIG["WORKER_TOKEN"]
 
 ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
@@ -129,6 +139,60 @@ def _root_term() -> str:
     if not root.endswith("\\"):
         root += "\\"
     return f'"{root}"'
+
+
+def _get_lan_ip() -> str:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("1.1.1.1", 80))
+        ip = sock.getsockname()[0]
+    except OSError:
+        ip = ""
+    finally:
+        sock.close()
+    if ip and not ip.startswith("127."):
+        return ip
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        ip = ""
+    if ip and not ip.startswith("127."):
+        return ip
+    return ""
+
+
+def _post_worker_update(update_url: str, token: str, ip: str, port: int) -> None:
+    payload = {
+        "ip": ip,
+        "port": port,
+        "url": f"http://{ip}:{port}/",
+        "hostname": socket.gethostname(),
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Auth-Token"] = token
+    req = urllib.request.Request(update_url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        resp.read()
+
+
+def _report_worker_update() -> None:
+    if not WORKER_UPDATE_URL:
+        return
+    ip = _get_lan_ip()
+    if not ip:
+        print("[WARN] 未获取到局域网 IP，跳过上报。")
+        return
+    try:
+        _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
+        print(f"[INFO] 已上报局域网地址到 Worker：{ip}:{PORT}")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        print(f"[WARN] Worker 上报失败：HTTP {exc.code} {body}")
+    except urllib.error.URLError as exc:
+        print(f"[WARN] Worker 上报失败：{exc}")
 
 
 class EverythingSDK:
@@ -788,6 +852,7 @@ def main():
     print("[INFO] Everything DLL:", EVERYTHING_DLL)
     print("[INFO] Root dir:", ROOT_DIR)
     print(f"[INFO] Serving on 0.0.0.0:{PORT}")
+    threading.Thread(target=_report_worker_update, daemon=True).start()
     app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
 
 

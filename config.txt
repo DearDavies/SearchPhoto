@@ -36,3 +36,10 @@ FACE_EXTS = png
 # - 建议修改默认密码，避免弱口令。
 BASIC_AUTH_USER = ysw
 BASIC_AUTH_PASS = 123456
+
+# Cloudflare Worker（可选，用于显示/跳转局域网地址）。
+# - WORKER_UPDATE_URL：本机上报局域网地址的接口地址（通常为 /update）。
+# - WORKER_TOKEN：与 Worker 环境变量一致的鉴权令牌。
+# - 若不使用 Worker，可留空。
+WORKER_UPDATE_URL = https://chadan.226686.xyz/update
+WORKER_TOKEN = d35sGHnsjWcMLMrS8tZ5AV50EInhUnlm

@@ -1,0 +1,6 @@
+# 默认文本文件统一用 LF 存储
+* text=auto eol=lf
+
+# 如果你希望某些文件在 Windows 保持 CRLF，也可以单独指定：
+# *.bat text eol=crlf
+# *.ps1 text eol=crlf
