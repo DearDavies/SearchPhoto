@@ -1,5 +1,11 @@
+// 存储在 KV 中的固定键名
 const STORE_KEY = "lan_target";
 
+// 函数名：escapeHtml
+// 功能作用：对字符串做 HTML 转义，避免注入。
+// 参数意义：
+//   - value: 任意输入值。
+// 返回值：转义后的字符串。
 function escapeHtml(value) {
   return String(value || "").replace(/[&<>"']/g, (m) => ({
     "&": "&amp;",
@@ -10,6 +16,11 @@ function escapeHtml(value) {
   }[m]));
 }
 
+// 函数名：renderPage
+// 功能作用：根据 KV 中的数据渲染 HTML 页面。
+// 参数意义：
+//   - data: KV 读取到的对象（包含 url/ip/port/hostname/updatedAt）。
+// 返回值：HTML 字符串。
 function renderPage(data) {
   const url = escapeHtml(data.url || "");
   const ip = escapeHtml(data.ip || "");
@@ -47,6 +58,12 @@ function renderPage(data) {
 </html>`;
 }
 
+// 函数名：jsonResponse
+// 功能作用：统一生成 JSON 响应。
+// 参数意义：
+//   - obj: 响应对象。
+//   - status: HTTP 状态码（默认 200）。
+// 返回值：Response 对象。
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -54,6 +71,11 @@ function jsonResponse(obj, status = 200) {
   });
 }
 
+// 函数名：isPrivateUrl
+// 功能作用：判断是否为局域网地址（10.* / 172.16-31.* / 192.168.*）。
+// 参数意义：
+//   - urlString: 待校验的 URL 字符串。
+// 返回值：true 表示是局域网地址。
 function isPrivateUrl(urlString) {
   try {
     const url = new URL(urlString);
@@ -71,22 +93,27 @@ function isPrivateUrl(urlString) {
 
 export default {
   async fetch(request, env) {
+    // 统一解析请求 URL
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/update") {
+      // 1) 鉴权：校验 X-Auth-Token
       const token = request.headers.get("X-Auth-Token") || "";
       if (env.UPDATE_TOKEN && token !== env.UPDATE_TOKEN) {
         return jsonResponse({ ok: false, msg: "未授权" }, 401);
       }
       let body = null;
       try {
+        // 2) 解析 JSON 负载
         body = await request.json();
       } catch {
         return jsonResponse({ ok: false, msg: "JSON 格式无效" }, 400);
       }
+      // 3) 校验 URL 必须为局域网地址
       const targetUrl = String(body?.url || "");
       if (!targetUrl || !isPrivateUrl(targetUrl)) {
         return jsonResponse({ ok: false, msg: "局域网地址无效" }, 400);
       }
+      // 4) 组装并写入 KV
       const data = {
         url: targetUrl,
         ip: String(body?.ip || ""),
@@ -99,6 +126,7 @@ export default {
     }
 
     if (request.method === "GET" && url.pathname === "/") {
+      // 读取 KV 并渲染 HTML
       const data = await env.LAN_KV.get(STORE_KEY, "json");
       if (!data || !data.url) {
         return new Response("未找到局域网目标地址，请先在电脑上运行上报脚本。", {
@@ -111,6 +139,7 @@ export default {
       });
     }
 
+    // 未匹配的路径直接 404
     return new Response("未找到资源", { status: 404 });
   },
 };
