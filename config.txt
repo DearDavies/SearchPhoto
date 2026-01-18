@@ -10,7 +10,7 @@
 [config]
 # 照片根目录。
 # - Everything 搜索范围会被限制在该目录及其子目录。
-# - 建议按日期建子目录（如 2024-01-16 或 20240116），便于归档与日志匹配。
+# - 建议按日期建子目录（如 20240116 ），便于归档与日志匹配。
 ROOT_DIR = D:\BaiduSyncdisk\底单照片
 
 # Everything SDK 的 DLL 路径（通常是 Everything64.dll）。

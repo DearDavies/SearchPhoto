@@ -13,6 +13,7 @@ import json
 import socket
 import urllib.error
 import urllib.request
+import sys
 from datetime import date, datetime, timezone
 from ctypes import wintypes
 from flask import Flask, request, Response, abort, send_file
@@ -23,7 +24,20 @@ TIME_RE = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?")
 LEADING_INDEX_RE = re.compile(r"^\((\d+)\)")
 LEADING_INDEX_RE2 = re.compile(r"^\[(\d+)\]")
 
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.txt")
+def _resolve_config_path() -> str:
+    candidates = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        candidates.append(os.path.join(exe_dir, "config.txt"))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.txt"))
+    candidates.append(os.path.join(os.getcwd(), "config.txt"))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return candidates[0]
+
+
+CONFIG_PATH = _resolve_config_path()
 
 
 def _strip_quotes(value: str) -> str:
@@ -183,16 +197,16 @@ def _report_worker_update() -> None:
         return
     ip = _get_lan_ip()
     if not ip:
-        print("[WARN] 未获取到局域网 IP，跳过上报。")
+        print("[警告] 未获取到局域网 IP，跳过上报。")
         return
     try:
         _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
-        print(f"[INFO] 已上报局域网地址到 Worker：{ip}:{PORT}")
+        print(f"[信息] 已上报局域网地址到 Worker：{ip}:{PORT}")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        print(f"[WARN] Worker 上报失败：HTTP {exc.code} {body}")
+        print(f"[警告] Worker 上报失败：HTTP {exc.code} {body}")
     except urllib.error.URLError as exc:
-        print(f"[WARN] Worker 上报失败：{exc}")
+        print(f"[警告] Worker 上报失败：{exc}")
 
 
 class EverythingSDK:
@@ -622,6 +636,7 @@ HTML_PAGE = r"""
     .item-meta{display:flex; flex-direction:column; align-items:flex-end; gap:4px;}
     .item-time{font-size:12px; color:#666;}
     .badge{display:inline-block; font-size:12px; color:#555; border:1px solid #ddd; border-radius:999px; padding:2px 6px; margin-left:6px;}
+    #listBody{max-height:55vh; overflow-y:auto; padding-right:4px;}
   </style>
 </head>
 <body>
@@ -849,9 +864,9 @@ def get_img(kind: str, no: str):
 
 
 def main():
-    print("[INFO] Everything DLL:", EVERYTHING_DLL)
-    print("[INFO] Root dir:", ROOT_DIR)
-    print(f"[INFO] Serving on 0.0.0.0:{PORT}")
+    print("[信息] Everything DLL 路径：", EVERYTHING_DLL)
+    print("[信息] 照片根目录：", ROOT_DIR)
+    print(f"[信息] 服务启动于 0.0.0.0:{PORT}")
     threading.Thread(target=_report_worker_update, daemon=True).start()
     app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)
 

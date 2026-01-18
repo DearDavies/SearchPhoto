@@ -10,7 +10,20 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.txt")
+def _resolve_config_path() -> str:
+    candidates = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        candidates.append(os.path.join(exe_dir, "config.txt"))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.txt"))
+    candidates.append(os.path.join(os.getcwd(), "config.txt"))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return candidates[0]
+
+
+CONFIG_PATH = _resolve_config_path()
 
 
 def _strip_quotes(value: str) -> str:
@@ -75,22 +88,22 @@ def _post_update(update_url: str, token: str, ip: str, port: int) -> tuple[int, 
 def _run_once(config_path: str) -> int:
     update_url, token, port = _load_config(config_path)
     if not update_url:
-        print("[ERROR] WORKER_UPDATE_URL 为空，请先配置。")
+        print("[错误] WORKER_UPDATE_URL 为空，请先配置。")
         return 2
     ip = _get_lan_ip()
     if not ip:
-        print("[ERROR] 未获取到局域网 IP。")
+        print("[错误] 未获取到局域网 IP。")
         return 2
     try:
         status, body = _post_update(update_url, token, ip, port)
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        print(f"[ERROR] 上报失败：HTTP {exc.code} {body}")
+        print(f"[错误] 上报失败：HTTP {exc.code} {body}")
         return 1
     except urllib.error.URLError as exc:
-        print(f"[ERROR] 上报失败：{exc}")
+        print(f"[错误] 上报失败：{exc}")
         return 1
-    print(f"[OK] 已上报：{ip}:{port} -> {update_url} ({status})")
+    print(f"[成功] 已上报：{ip}:{port} -> {update_url} ({status})")
     if body:
         print(body.strip())
     return 0
