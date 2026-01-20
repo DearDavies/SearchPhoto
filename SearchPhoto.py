@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 import sys
 import time
+import webbrowser
 from datetime import date, datetime, timezone
 from ctypes import wintypes
 from flask import Flask, request, Response, abort, send_file
@@ -196,6 +197,8 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 # 日志缓存与锁（避免重复解析）
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
+# 应用版本
+APP_VERSION = "0.5.1"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -291,6 +294,431 @@ def _get_lan_ip() -> str:
     if ip and not ip.startswith("127."):
         return ip
     return ""
+
+
+# ====== Windows 托盘（最小化到托盘）======
+TRAY_SUPPORTED = os.name == "nt"
+
+
+def _build_lan_url() -> str:
+    """
+    函数名：_build_lan_url
+    功能作用：根据当前网络环境构造局域网访问地址。
+    参数意义：无
+    返回值：可用于浏览器访问的 URL。
+    """
+    # 优先使用局域网 IP，获取失败则回退到本机回环
+    ip = _get_lan_ip()
+    if not ip:
+        ip = "127.0.0.1"
+    return f"http://{ip}:{PORT}/"
+
+
+def _open_lan_url() -> None:
+    """
+    函数名：_open_lan_url
+    功能作用：使用默认浏览器打开局域网访问地址。
+    参数意义：无
+    返回值：无
+    """
+    # 调用系统默认浏览器打开页面
+    url = _build_lan_url()
+    webbrowser.open(url, new=2)
+
+
+if TRAY_SUPPORTED:
+    # Win32 API 相关常量
+    WM_USER = 0x0400
+    WM_TRAYICON = WM_USER + 1
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONUP = 0x0205
+    WM_COMMAND = 0x0111
+    WM_DESTROY = 0x0002
+    WM_NULL = 0x0000
+
+    SW_HIDE = 0
+    SW_SHOW = 5
+    SW_RESTORE = 9
+
+    NIM_ADD = 0x00000000
+    NIM_DELETE = 0x00000002
+    NIF_MESSAGE = 0x00000001
+    NIF_ICON = 0x00000002
+    NIF_TIP = 0x00000004
+
+    MF_STRING = 0x0000
+    TPM_LEFTALIGN = 0x0000
+    TPM_BOTTOMALIGN = 0x0020
+    TPM_RETURNCMD = 0x0100
+
+    TRAY_MENU_OPEN = 1001
+    TRAY_MENU_EXIT = 1002
+
+    _TRAY_CLASS_NAME = "SearchPhotoTrayWindow"
+    _TRAY_TOOLTIP = "SearchPhoto 服务运行中"
+    _TRAY_ICON_ID = 1
+
+    _TRAY_THREAD = None
+    _TRAY_HWND = None
+    _TRAY_MENU = None
+    _TRAY_CONSOLE_HWND = None
+    _TRAY_CONSOLE_HIDDEN = False
+    _TRAY_WNDPROC = None
+
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+
+    def _ensure_wintypes() -> None:
+        """
+        函数名：_ensure_wintypes
+        功能作用：补齐 ctypes.wintypes 中缺失的类型定义，兼容打包环境。
+        参数意义：无
+        返回值：无
+        """
+        # 基础句柄类型
+        if not hasattr(wintypes, "HANDLE"):
+            wintypes.HANDLE = ctypes.c_void_p
+        # 常用句柄别名
+        if not hasattr(wintypes, "HINSTANCE"):
+            wintypes.HINSTANCE = wintypes.HANDLE
+        if not hasattr(wintypes, "HICON"):
+            wintypes.HICON = wintypes.HANDLE
+        if not hasattr(wintypes, "HCURSOR"):
+            wintypes.HCURSOR = wintypes.HANDLE
+        if not hasattr(wintypes, "HBRUSH"):
+            wintypes.HBRUSH = wintypes.HANDLE
+        if not hasattr(wintypes, "HWND"):
+            wintypes.HWND = wintypes.HANDLE
+        # 常用数值类型
+        if not hasattr(wintypes, "UINT"):
+            wintypes.UINT = ctypes.c_uint
+        if not hasattr(wintypes, "DWORD"):
+            wintypes.DWORD = ctypes.c_ulong
+        if not hasattr(wintypes, "WCHAR"):
+            wintypes.WCHAR = ctypes.c_wchar
+        if not hasattr(wintypes, "LPCWSTR"):
+            wintypes.LPCWSTR = ctypes.c_wchar_p
+        # 指针宽度相关类型
+        if not hasattr(wintypes, "LPARAM"):
+            wintypes.LPARAM = ctypes.c_ssize_t
+        if not hasattr(wintypes, "WPARAM"):
+            wintypes.WPARAM = ctypes.c_size_t
+        if not hasattr(wintypes, "LRESULT"):
+            wintypes.LRESULT = ctypes.c_ssize_t
+
+    _ensure_wintypes()
+    # 使用指针宽度类型，避免 64 位参数溢出
+    WPARAM_T = ctypes.c_size_t
+    LPARAM_T = ctypes.c_ssize_t
+    LRESULT_T = ctypes.c_ssize_t
+
+    WNDPROC = ctypes.WINFUNCTYPE(
+        LRESULT_T, wintypes.HWND, wintypes.UINT, WPARAM_T, LPARAM_T
+    )
+
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM_T, LPARAM_T]
+    user32.DefWindowProcW.restype = LRESULT_T
+
+
+    class WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", WNDPROC),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HICON),
+            ("hCursor", wintypes.HCURSOR),
+            ("hbrBackground", wintypes.HBRUSH),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+        ]
+
+
+    class NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("hWnd", wintypes.HWND),
+            ("uID", wintypes.UINT),
+            ("uFlags", wintypes.UINT),
+            ("uCallbackMessage", wintypes.UINT),
+            ("hIcon", wintypes.HICON),
+            ("szTip", wintypes.WCHAR * 128),
+        ]
+
+    shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+
+    def _get_console_hwnd() -> int:
+        """
+        函数名：_get_console_hwnd
+        功能作用：获取当前控制台窗口句柄。
+        参数意义：无
+        返回值：窗口句柄（获取失败返回 0）。
+        """
+        # 控制台窗口可能不存在（如无控制台启动）
+        return kernel32.GetConsoleWindow()
+
+
+    def _get_app_icon_handle() -> int:
+        """
+        函数名：_get_app_icon_handle
+        功能作用：获取程序图标句柄用于托盘显示。
+        参数意义：无
+        返回值：图标句柄（失败时返回默认应用图标）。
+        """
+        # 优先从可执行文件中提取图标
+        hicon = shell32.ExtractIconW(None, sys.executable, 0)
+        if hicon and int(hicon) > 1:
+            return hicon
+        # 提取失败时使用系统默认图标
+        return user32.LoadIconW(None, 32512)
+
+
+    def _add_tray_icon(hwnd: int) -> None:
+        """
+        函数名：_add_tray_icon
+        功能作用：创建并显示托盘图标。
+        参数意义：
+          - hwnd: 隐藏窗口句柄（接收托盘消息）。
+        返回值：无
+        """
+        # 组装托盘图标结构体
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = hwnd
+        nid.uID = _TRAY_ICON_ID
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAYICON
+        nid.hIcon = _get_app_icon_handle()
+        nid.szTip = _TRAY_TOOLTIP
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+
+
+    def _remove_tray_icon(hwnd: int) -> None:
+        """
+        函数名：_remove_tray_icon
+        功能作用：移除托盘图标，避免残留图标。
+        参数意义：
+          - hwnd: 隐藏窗口句柄（接收托盘消息）。
+        返回值：无
+        """
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = hwnd
+        nid.uID = _TRAY_ICON_ID
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+
+
+    def _create_tray_menu() -> int:
+        """
+        函数名：_create_tray_menu
+        功能作用：创建托盘右键菜单。
+        参数意义：无
+        返回值：菜单句柄。
+        """
+        # 菜单包含“打开网页”和“退出”
+        hmenu = user32.CreatePopupMenu()
+        user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_OPEN, "打开网页")
+        user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_EXIT, "退出")
+        return hmenu
+
+
+    def _handle_tray_command(command_id: int) -> None:
+        """
+        函数名：_handle_tray_command
+        功能作用：处理托盘菜单的命令点击。
+        参数意义：
+          - command_id: 菜单项 ID。
+        返回值：无
+        """
+        if command_id == TRAY_MENU_OPEN:
+            _open_lan_url()
+        elif command_id == TRAY_MENU_EXIT:
+            # 退出前清理托盘图标
+            if _TRAY_HWND:
+                _remove_tray_icon(_TRAY_HWND)
+            os._exit(0)
+
+
+    def _show_tray_menu(hwnd: int) -> None:
+        """
+        函数名：_show_tray_menu
+        功能作用：在鼠标位置弹出托盘右键菜单。
+        参数意义：
+          - hwnd: 隐藏窗口句柄。
+        返回值：无
+        """
+        # 获取鼠标位置并弹出菜单
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        user32.SetForegroundWindow(hwnd)
+        cmd = user32.TrackPopupMenu(
+            _TRAY_MENU,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            None,
+        )
+        if cmd:
+            _handle_tray_command(cmd)
+        # 解决菜单消失后焦点不回收的问题
+        user32.PostMessageW(hwnd, WM_NULL, 0, 0)
+
+
+    def _hide_console_window() -> None:
+        """
+        函数名：_hide_console_window
+        功能作用：隐藏控制台窗口到托盘。
+        参数意义：无
+        返回值：无
+        """
+        global _TRAY_CONSOLE_HIDDEN
+        if not _TRAY_CONSOLE_HWND:
+            return
+        user32.ShowWindow(_TRAY_CONSOLE_HWND, SW_HIDE)
+        _TRAY_CONSOLE_HIDDEN = True
+
+
+    def _show_console_window() -> None:
+        """
+        函数名：_show_console_window
+        功能作用：从托盘恢复并显示控制台窗口。
+        参数意义：无
+        返回值：无
+        """
+        global _TRAY_CONSOLE_HIDDEN
+        if not _TRAY_CONSOLE_HWND:
+            return
+        # 先显示再恢复，保证窗口回到前台
+        user32.ShowWindow(_TRAY_CONSOLE_HWND, SW_SHOW)
+        user32.ShowWindow(_TRAY_CONSOLE_HWND, SW_RESTORE)
+        user32.SetForegroundWindow(_TRAY_CONSOLE_HWND)
+        _TRAY_CONSOLE_HIDDEN = False
+
+
+    def _tray_wnd_proc(hwnd, msg, wparam, lparam):
+        """
+        函数名：_tray_wnd_proc
+        功能作用：托盘隐藏窗口的消息处理函数。
+        参数意义：
+          - hwnd: 窗口句柄。
+          - msg: 消息类型。
+          - wparam: 消息参数。
+          - lparam: 消息参数。
+        返回值：消息处理结果。
+        """
+        if msg == WM_TRAYICON:
+            # 双击托盘图标恢复窗口
+            if lparam == WM_LBUTTONDBLCLK:
+                _show_console_window()
+                return 0
+            # 右键弹出菜单
+            if lparam == WM_RBUTTONUP:
+                _show_tray_menu(hwnd)
+                return 0
+        if msg == WM_DESTROY:
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+
+    def _tray_message_loop() -> None:
+        """
+        函数名：_tray_message_loop
+        功能作用：创建隐藏窗口并运行托盘消息循环。
+        参数意义：无
+        返回值：无
+        """
+        global _TRAY_HWND, _TRAY_MENU, _TRAY_WNDPROC
+        # 注册窗口类
+        _TRAY_WNDPROC = WNDPROC(_tray_wnd_proc)
+        hinstance = kernel32.GetModuleHandleW(None)
+        wnd_class = WNDCLASSW()
+        wnd_class.lpfnWndProc = _TRAY_WNDPROC
+        wnd_class.hInstance = hinstance
+        wnd_class.lpszClassName = _TRAY_CLASS_NAME
+        user32.RegisterClassW(ctypes.byref(wnd_class))
+        # 创建隐藏窗口，用于接收托盘消息
+        hwnd = user32.CreateWindowExW(
+            0,
+            _TRAY_CLASS_NAME,
+            _TRAY_CLASS_NAME,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        if not hwnd:
+            return
+        _TRAY_HWND = hwnd
+        _TRAY_MENU = _create_tray_menu()
+        _add_tray_icon(hwnd)
+
+        # 进入消息循环
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+        # 消息循环结束时清理托盘图标
+        _remove_tray_icon(hwnd)
+
+
+    def _monitor_console_minimize() -> None:
+        """
+        函数名：_monitor_console_minimize
+        功能作用：监控控制台窗口最小化并自动隐藏到托盘。
+        参数意义：无
+        返回值：无
+        """
+        if not _TRAY_CONSOLE_HWND:
+            return
+        # 循环检测最小化状态，避免阻塞主线程
+        while True:
+            if not user32.IsWindow(_TRAY_CONSOLE_HWND):
+                return
+            if user32.IsIconic(_TRAY_CONSOLE_HWND) and not _TRAY_CONSOLE_HIDDEN:
+                _hide_console_window()
+            time.sleep(0.2)
+
+
+    def _start_tray_support() -> None:
+        """
+        函数名：_start_tray_support
+        功能作用：启动托盘图标与最小化监控线程。
+        参数意义：无
+        返回值：无
+        """
+        global _TRAY_THREAD, _TRAY_CONSOLE_HWND
+        if _TRAY_THREAD:
+            return
+        _TRAY_CONSOLE_HWND = _get_console_hwnd()
+        # 启动托盘消息循环线程
+        _TRAY_THREAD = threading.Thread(target=_tray_message_loop, daemon=True)
+        _TRAY_THREAD.start()
+        # 启动最小化监控线程
+        threading.Thread(target=_monitor_console_minimize, daemon=True).start()
+
+else:
+
+    def _start_tray_support() -> None:
+        """
+        函数名：_start_tray_support
+        功能作用：非 Windows 平台占位实现。
+        参数意义：无
+        返回值：无
+        """
+        return
 
 
 def _post_worker_update(update_url: str, token: str, ip: str, port: int) -> None:
@@ -1385,9 +1813,12 @@ def main():
     返回值：无
     """
     # 输出启动信息，便于排查配置
+    print(f"[信息] SearchPhoto 版本：{APP_VERSION}")
     print("[信息] Everything DLL 路径：", EVERYTHING_DLL)
     print("[信息] 照片根目录：", ROOT_DIR)
     print(f"[信息] 服务启动于 0.0.0.0:{PORT}")
+    # 启动托盘功能与最小化监控
+    _start_tray_support()
     # 后台上报局域网地址，不阻塞主线程
     threading.Thread(target=_report_worker_update, daemon=True).start()
     # 启动 Web 服务
@@ -1396,4 +1827,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
