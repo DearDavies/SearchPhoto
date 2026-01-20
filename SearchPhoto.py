@@ -198,7 +198,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -352,7 +352,8 @@ if TRAY_SUPPORTED:
     TPM_RETURNCMD = 0x0100
 
     TRAY_MENU_OPEN = 1001
-    TRAY_MENU_EXIT = 1002
+    TRAY_MENU_SHOW = 1002
+    TRAY_MENU_EXIT = 1003
 
     _TRAY_CLASS_NAME = "SearchPhotoTrayWindow"
     _TRAY_TOOLTIP = "SearchPhoto 服务运行中"
@@ -519,9 +520,10 @@ if TRAY_SUPPORTED:
         参数意义：无
         返回值：菜单句柄。
         """
-        # 菜单包含“打开网页”和“退出”
+        # 菜单包含“打开网页”“显示窗口”和“退出”
         hmenu = user32.CreatePopupMenu()
         user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_OPEN, "打开网页")
+        user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_SHOW, "显示窗口")
         user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_EXIT, "退出")
         return hmenu
 
@@ -536,6 +538,8 @@ if TRAY_SUPPORTED:
         """
         if command_id == TRAY_MENU_OPEN:
             _open_lan_url()
+        elif command_id == TRAY_MENU_SHOW:
+            _show_console_window()
         elif command_id == TRAY_MENU_EXIT:
             # 退出前清理托盘图标
             if _TRAY_HWND:
