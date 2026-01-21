@@ -46,9 +46,10 @@ python SearchPhoto.py
 - `FACE_EXTS`：人脸扩展名列表
 - `BASIC_AUTH_USER` / `BASIC_AUTH_PASS`：Basic Auth 账号密码  
 - `WORKER_UPDATE_URL` / `WORKER_TOKEN`：Worker 上报地址与令牌（可选）
-- `WORKER_RETRY_TIMES`：上报失败重试次数  
-- `WORKER_RETRY_INTERVAL_SECONDS`：每次重试间隔秒数  
+- `WORKER_RETRY_TIMES`：上报失败重试次数 
+- `WORKER_RETRY_INTERVAL_SECONDS`：每次重试间隔秒数 
 - `WORKER_PROMPT_TIMEOUT_SECONDS`：等待用户选择的秒数（超时默认继续）
+- `AUTO_START`：开机自启动（Windows 可用）
 
 ## Cloudflare Worker（可选）
 

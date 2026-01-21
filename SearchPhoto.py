@@ -75,6 +75,23 @@ def _strip_quotes(value: str) -> str:
     return value
 
 
+def _parse_bool(value: str, default: bool = False) -> bool:
+    """
+    函数名：_parse_bool
+    功能作用：将字符串解析为布尔值，解析失败时返回默认值。
+    参数意义：
+      - value: 原始字符串值（允许为空或带引号）。
+      - default: 解析失败时的默认值。
+    返回值：布尔值。
+    """
+    text = _strip_quotes(value).strip().lower()
+    if text in ("1", "true", "yes", "y", "on"):
+        return True
+    if text in ("0", "false", "no", "n", "off"):
+        return False
+    return default
+
+
 def _parse_exts(value: str) -> set[str]:
     """
     函数名：_parse_exts
@@ -153,6 +170,8 @@ def _load_config(path: str) -> dict:
         worker_retry_interval_seconds = 2
     if worker_prompt_timeout_seconds <= 0:
         worker_prompt_timeout_seconds = 10
+    # 开机自启动开关（默认关闭）
+    auto_start = _parse_bool(cfg.get("AUTO_START", "false"), default=False)
 
     # 打包为统一字典输出
     return {
@@ -169,6 +188,7 @@ def _load_config(path: str) -> dict:
         "WORKER_RETRY_TIMES": worker_retry_times,
         "WORKER_RETRY_INTERVAL_SECONDS": worker_retry_interval_seconds,
         "WORKER_PROMPT_TIMEOUT_SECONDS": worker_prompt_timeout_seconds,
+        "AUTO_START": auto_start,
     }
 
 
@@ -191,6 +211,8 @@ WORKER_TOKEN = _CONFIG["WORKER_TOKEN"]
 WORKER_RETRY_TIMES = _CONFIG["WORKER_RETRY_TIMES"]
 WORKER_RETRY_INTERVAL_SECONDS = _CONFIG["WORKER_RETRY_INTERVAL_SECONDS"]
 WORKER_PROMPT_TIMEOUT_SECONDS = _CONFIG["WORKER_PROMPT_TIMEOUT_SECONDS"]
+# 开机自启动开关
+AUTO_START = _CONFIG["AUTO_START"]
 
 # 允许的扩展名总集
 ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
@@ -198,7 +220,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.6.0"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -723,6 +745,66 @@ else:
         返回值：无
         """
         return
+
+
+AUTO_START_REG_NAME = "SearchPhoto"
+
+
+def _get_autostart_command() -> str:
+    """
+    函数名：_get_autostart_command
+    功能作用：生成写入注册表的开机自启动命令。
+    参数意义：无
+    返回值：用于注册表 Run 项的命令字符串。
+    """
+    # 打包后优先使用可执行文件路径
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    # 源码运行时使用 Python 解释器 + 脚本路径
+    script_path = os.path.abspath(__file__)
+    return f'"{sys.executable}" "{script_path}"'
+
+
+def _apply_autostart_setting(enabled: bool) -> None:
+    """
+    函数名：_apply_autostart_setting
+    功能作用：根据配置启用或关闭 Windows 开机自启动。
+    参数意义：
+      - enabled: 是否启用开机自启动。
+    返回值：无
+    """
+    if os.name != "nt":
+        return
+    try:
+        import winreg
+    except Exception as exc:
+        print(f"[警告] 开机自启动设置失败：无法加载注册表模块：{exc}")
+        return
+
+    run_key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key_path, 0, winreg.KEY_SET_VALUE)
+    except Exception as exc:
+        print(f"[警告] 开机自启动设置失败：无法打开注册表 Run 键：{exc}")
+        return
+
+    with key:
+        if enabled:
+            cmd = _get_autostart_command()
+            try:
+                winreg.SetValueEx(key, AUTO_START_REG_NAME, 0, winreg.REG_SZ, cmd)
+                print(f"[信息] 已启用开机自启动：{cmd}")
+            except Exception as exc:
+                print(f"[警告] 开机自启动设置失败：{exc}")
+        else:
+            try:
+                winreg.DeleteValue(key, AUTO_START_REG_NAME)
+                print("[信息] 已关闭开机自启动。")
+            except FileNotFoundError:
+                # 未启用时无需处理
+                pass
+            except Exception as exc:
+                print(f"[警告] 关闭开机自启动失败：{exc}")
 
 
 def _post_worker_update(update_url: str, token: str, ip: str, port: int) -> None:
@@ -1818,6 +1900,8 @@ def main():
     """
     # 输出启动信息，便于排查配置
     print(f"[信息] SearchPhoto 版本：{APP_VERSION}")
+    # 根据配置同步开机自启动设置
+    _apply_autostart_setting(AUTO_START)
     print("[信息] Everything DLL 路径：", EVERYTHING_DLL)
     print("[信息] 照片根目录：", ROOT_DIR)
     print(f"[信息] 服务启动于 0.0.0.0:{PORT}")
