@@ -10,9 +10,11 @@ import ctypes
 import re
 import configparser
 import json
+import hashlib
 import socket
 import urllib.error
 import urllib.request
+import subprocess
 import sys
 import time
 import webbrowser
@@ -91,6 +93,327 @@ def _parse_bool(value: str, default: bool = False) -> bool:
         return False
     return default
 
+
+def _parse_manifest_size(value) -> int | None:
+    """
+    函数名：_parse_manifest_size
+    功能作用：解析 manifest.json 中的 size 字段，兼容数字与带分隔符的字符串。
+    参数意义：
+      - value: 原始 size 值（可能为数字、字符串或 None）。
+    返回值：解析后的整数大小；无法解析时返回 None。
+    """
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        # 允许出现逗号/空格/下划线等分隔符
+        text = value.strip().replace(",", "").replace(" ", "").replace("_", "")
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _parse_version_parts(version: str) -> list[int]:
+    """
+    函数名：_parse_version_parts
+    功能作用：将版本号字符串解析为数字列表，用于比较大小。
+    参数意义：
+      - version: 版本号字符串（例如 "0.5.2"）。
+    返回值：版本号数字列表（例如 [0, 5, 2]）。
+    """
+    # 提取所有数字片段，忽略非数字字符
+    parts = re.findall(r"\d+", version or "")
+    if not parts:
+        return [0]
+    return [int(part) for part in parts]
+
+
+def _compare_versions(current: str, remote: str) -> int:
+    """
+    函数名：_compare_versions
+    功能作用：比较当前版本与远端版本大小。
+    参数意义：
+      - current: 当前版本号字符串。
+      - remote: 远端版本号字符串。
+    返回值：1 表示当前版本更大，0 表示相等，-1 表示远端版本更大。
+    """
+    left = _parse_version_parts(current)
+    right = _parse_version_parts(remote)
+    # 对齐长度，缺位按 0 处理
+    max_len = max(len(left), len(right))
+    left += [0] * (max_len - len(left))
+    right += [0] * (max_len - len(right))
+    # 逐段比较
+    for a, b in zip(left, right):
+        if a > b:
+            return 1
+        if a < b:
+            return -1
+    return 0
+
+
+def _sanitize_version_for_filename(version: str) -> str:
+    """
+    函数名：_sanitize_version_for_filename
+    功能作用：将版本号清洗为可用于文件名的字符串。
+    参数意义：
+      - version: 版本号字符串。
+    返回值：清洗后的文件名安全字符串。
+    """
+    safe = re.sub(r"[^0-9A-Za-z._-]", "_", version or "").strip("_")
+    return safe or "unknown"
+
+
+def _fetch_update_manifest(url: str) -> dict | None:
+    """
+    函数名：_fetch_update_manifest
+    功能作用：从指定地址拉取并解析 manifest.json。
+    参数意义：
+      - url: manifest.json 的访问地址。
+    返回值：解析后的字典；失败返回 None。
+    """
+    try:
+        headers = {"User-Agent": f"SearchPhoto/{APP_VERSION}"}
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(body)
+        if not isinstance(data, dict):
+            print("[警告] manifest.json 格式无效：根节点不是对象。")
+            return None
+        return data
+    except Exception as exc:
+        print(f"[警告] 获取 manifest.json 失败：{exc}")
+        return None
+
+
+def _download_update_package(url: str, dest_path: str) -> tuple[int, str] | None:
+    """
+    函数名：_download_update_package
+    功能作用：下载更新包并计算 SHA256 校验值。
+    参数意义：
+      - url: 下载地址。
+      - dest_path: 目标保存路径。
+    返回值： (文件大小, sha256)；失败返回 None。
+    """
+    try:
+        headers = {"User-Agent": f"SearchPhoto/{APP_VERSION}"}
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            hasher = hashlib.sha256()
+            total_size = 0
+            # 以二进制方式写入本地文件
+            with open(dest_path, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    hasher.update(chunk)
+                    total_size += len(chunk)
+        return total_size, hasher.hexdigest()
+    except Exception as exc:
+        print(f"[警告] 下载更新包失败：{exc}")
+        try:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+        except Exception:
+            pass
+        return None
+
+
+def _unique_backup_path(base_path: str) -> str:
+    """
+    函数名：_unique_backup_path
+    功能作用：生成不冲突的备份文件路径。
+    参数意义：
+      - base_path: 期望的备份路径。
+    返回值：不存在冲突的备份路径。
+    """
+    if not os.path.exists(base_path):
+        return base_path
+    timestamp = time.strftime("%Y%m%d%H%M%S")
+    root, ext = os.path.splitext(base_path)
+    candidate = f"{root}_{timestamp}{ext}"
+    if not os.path.exists(candidate):
+        return candidate
+    # 仍冲突时追加序号
+    for i in range(1, 100):
+        candidate = f"{root}_{timestamp}_{i}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+    return candidate
+
+
+def _build_subprocess_env() -> dict:
+    """
+    函数名：_build_subprocess_env
+    功能作用：构造子进程环境变量，清理 PyInstaller 注入的环境项。
+    参数意义：无
+    返回值：环境变量字典。
+    """
+    env = os.environ.copy()
+    remove_exact = {"PYTHONHOME", "PYTHONPATH", "_MEIPASS", "_MEIPASS2"}
+    # 清理 PyInstaller 相关变量，避免子进程误用父进程解包目录
+    for key in list(env.keys()):
+        key_upper = key.upper()
+        if key_upper in remove_exact or key_upper.startswith("PYI_") or key_upper.startswith("_PYI_"):
+            env.pop(key, None)
+    return env
+
+
+def _start_new_version(exe_path: str) -> None:
+    """
+    函数名：_start_new_version
+    功能作用：启动新的可执行文件版本。
+    参数意义：
+      - exe_path: 新版本可执行文件路径。
+    返回值：无
+    """
+    try:
+        subprocess.Popen([exe_path], cwd=os.path.dirname(exe_path), env=_build_subprocess_env())
+    except Exception as exc:
+        print(f"[警告] 启动新版本失败：{exc}")
+
+
+def _apply_update_files(new_path: str, target_path: str, backup_path: str) -> None:
+    """
+    函数名：_apply_update_files
+    功能作用：替换旧版本文件并启动新版本。
+    参数意义：
+      - new_path: 已下载的新版本文件路径。
+      - target_path: 当前程序可执行文件路径。
+      - backup_path: 旧版本备份文件路径。
+    返回值：无
+    """
+    if not os.path.isfile(new_path):
+        print("[警告] 更新文件不存在，取消更新。")
+        return
+    # 反复尝试，等待旧进程释放文件占用
+    for attempt in range(1, 31):
+        final_backup = None
+        try:
+            if os.path.isfile(target_path):
+                final_backup = _unique_backup_path(backup_path)
+                os.replace(target_path, final_backup)
+            os.replace(new_path, target_path)
+            print("[信息] 更新完成，正在启动新版本。")
+            _start_new_version(target_path)
+            return
+        except PermissionError:
+            time.sleep(0.5)
+        except Exception as exc:
+            # 若替换过程中出现异常，尽量恢复旧版本
+            if final_backup and os.path.isfile(final_backup) and not os.path.isfile(target_path):
+                try:
+                    os.replace(final_backup, target_path)
+                except Exception:
+                    pass
+            print(f"[警告] 更新替换失败（第 {attempt} 次）：{exc}")
+            time.sleep(0.5)
+    print("[警告] 更新替换失败：请手动重启或重新下载。")
+
+
+def _run_update_mode() -> bool:
+    """
+    函数名：_run_update_mode
+    功能作用：处理 --apply-update 参数模式，执行更新替换流程。
+    参数意义：无
+    返回值：True 表示已进入更新模式，False 表示正常启动流程。
+    """
+    if "--apply-update" not in sys.argv:
+        return False
+    try:
+        idx = sys.argv.index("--apply-update")
+        new_path = sys.argv[idx + 1]
+        target_path = sys.argv[idx + 2]
+        backup_path = sys.argv[idx + 3]
+    except Exception:
+        print("[警告] 更新参数不完整，取消更新。")
+        return True
+    _apply_update_files(new_path, target_path, backup_path)
+    return True
+
+
+def _check_and_apply_update() -> bool:
+    """
+    函数名：_check_and_apply_update
+    功能作用：检查更新并在需要时下载、替换并重启新版本。
+    参数意义：无
+    返回值：True 表示已触发更新流程，False 表示继续正常启动。
+    """
+    if not AUTO_UPDATE:
+        return False
+    if not UPDATE_MANIFEST_URL:
+        print("[警告] 未配置 UPDATE_MANIFEST_URL，跳过自动更新。")
+        return False
+    if not getattr(sys, "frozen", False):
+        print("[信息] 当前为源码运行，跳过自动更新。")
+        return False
+
+    manifest = _fetch_update_manifest(UPDATE_MANIFEST_URL)
+    if not manifest:
+        return False
+
+    remote_version = str(manifest.get("version") or "").strip()
+    if not remote_version:
+        print("[警告] manifest.json 缺少 version 字段。")
+        return False
+
+    if _compare_versions(APP_VERSION, remote_version) >= 0:
+        print("[信息] 已是最新版本，无需更新。")
+        return False
+
+    download_url = str(manifest.get("url") or "").strip()
+    expected_sha256 = str(manifest.get("sha256") or "").strip().lower()
+    expected_size = _parse_manifest_size(manifest.get("size"))
+    if not download_url:
+        print("[警告] manifest.json 缺少 url 字段。")
+        return False
+    if not expected_sha256:
+        print("[警告] manifest.json 缺少 sha256 字段。")
+        return False
+
+    exe_dir = os.path.dirname(sys.executable)
+    new_path = os.path.join(exe_dir, "SearchPhoto.new.exe")
+    target_path = sys.executable
+    backup_name = f"SearchPhoto_旧版本_{_sanitize_version_for_filename(APP_VERSION)}.exe"
+    backup_path = os.path.join(exe_dir, backup_name)
+
+    print(f"[信息] 发现新版本：{remote_version}，开始下载更新包。")
+    result = _download_update_package(download_url, new_path)
+    if not result:
+        return False
+    total_size, sha256 = result
+
+    if expected_size is not None and total_size != expected_size:
+        print(f"[警告] 更新包大小不匹配：期望 {expected_size}，实际 {total_size}。")
+        try:
+            os.remove(new_path)
+        except Exception:
+            pass
+        return False
+
+    if sha256.lower() != expected_sha256:
+        print("[警告] 更新包校验失败：SHA256 不匹配。")
+        try:
+            os.remove(new_path)
+        except Exception:
+            pass
+        return False
+
+    print("[信息] 更新包校验通过，准备替换并重启。")
+    try:
+        subprocess.Popen(
+            [sys.executable, "--apply-update", new_path, target_path, backup_path],
+            cwd=exe_dir,
+            env=_build_subprocess_env(),
+        )
+    except Exception as exc:
+        print(f"[警告] 启动更新进程失败：{exc}")
+        return False
+    os._exit(0)
 
 def _parse_exts(value: str) -> set[str]:
     """
@@ -172,6 +495,9 @@ def _load_config(path: str) -> dict:
         worker_prompt_timeout_seconds = 10
     # 开机自启动开关（默认关闭）
     auto_start = _parse_bool(cfg.get("AUTO_START", "false"), default=False)
+    # 自动更新开关与 manifest 地址（默认关闭/为空）
+    auto_update = _parse_bool(cfg.get("AUTO_UPDATE", "false"), default=False)
+    update_manifest_url = _strip_quotes(cfg.get("UPDATE_MANIFEST_URL", "")).strip()
 
     # 打包为统一字典输出
     return {
@@ -189,6 +515,8 @@ def _load_config(path: str) -> dict:
         "WORKER_RETRY_INTERVAL_SECONDS": worker_retry_interval_seconds,
         "WORKER_PROMPT_TIMEOUT_SECONDS": worker_prompt_timeout_seconds,
         "AUTO_START": auto_start,
+        "AUTO_UPDATE": auto_update,
+        "UPDATE_MANIFEST_URL": update_manifest_url,
     }
 
 
@@ -213,6 +541,9 @@ WORKER_RETRY_INTERVAL_SECONDS = _CONFIG["WORKER_RETRY_INTERVAL_SECONDS"]
 WORKER_PROMPT_TIMEOUT_SECONDS = _CONFIG["WORKER_PROMPT_TIMEOUT_SECONDS"]
 # 开机自启动开关
 AUTO_START = _CONFIG["AUTO_START"]
+# 自动更新配置
+AUTO_UPDATE = _CONFIG["AUTO_UPDATE"]
+UPDATE_MANIFEST_URL = _CONFIG["UPDATE_MANIFEST_URL"]
 
 # 允许的扩展名总集
 ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
@@ -1898,10 +2229,16 @@ def main():
     参数意义：无
     返回值：无
     """
+    # 更新模式：仅执行替换并退出
+    if _run_update_mode():
+        return
     # 输出启动信息，便于排查配置
     print(f"[信息] SearchPhoto 版本：{APP_VERSION}")
     # 根据配置同步开机自启动设置
     _apply_autostart_setting(AUTO_START)
+    # 自动更新检查（如触发更新会直接退出）
+    if _check_and_apply_update():
+        return
     print("[信息] Everything DLL 路径：", EVERYTHING_DLL)
     print("[信息] 照片根目录：", ROOT_DIR)
     print(f"[信息] 服务启动于 0.0.0.0:{PORT}")

@@ -50,6 +50,8 @@ python SearchPhoto.py
 - `WORKER_RETRY_INTERVAL_SECONDS`：每次重试间隔秒数 
 - `WORKER_PROMPT_TIMEOUT_SECONDS`：等待用户选择的秒数（超时默认继续）
 - `AUTO_START`：开机自启动（Windows 可用）
+- `AUTO_UPDATE`：自动更新开关（Windows 可用）
+- `UPDATE_MANIFEST_URL`：更新清单地址（manifest.json）
 
 ## Cloudflare Worker（可选）
 

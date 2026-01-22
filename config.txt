@@ -52,4 +52,10 @@ WORKER_PROMPT_TIMEOUT_SECONDS = 5
 
 # 开机自启动（Windows 可用）
 # - true 表示启用，false 表示关闭
-AUTO_START = true
+AUTO_START = false
+
+# 自动更新（Windows 可用）
+# - true 表示启动时检查更新，false 表示关闭
+# - UPDATE_MANIFEST_URL：manifest.json 的地址
+AUTO_UPDATE = true
+UPDATE_MANIFEST_URL = http://127.0.0.1:9000/manifest.json

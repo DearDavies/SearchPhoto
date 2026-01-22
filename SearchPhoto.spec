@@ -1,12 +1,24 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
+_pyexpat_binaries = []
+try:
+    import pyexpat
+    _pyexpat_binaries.append((pyexpat.__file__, "."))
+except Exception:
+    pass
+
+for item in collect_dynamic_libs('pyexpat'):
+    if item not in _pyexpat_binaries:
+        _pyexpat_binaries.append(item)
 
 a = Analysis(
     ['SearchPhoto.py'],
     pathex=[],
-    binaries=[],
+    binaries=_pyexpat_binaries,
     datas=[],
-    hiddenimports=[],
+    hiddenimports=['pyexpat', 'xml.parsers.expat'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
