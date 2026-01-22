@@ -11,7 +11,7 @@
 # 照片根目录。
 # - Everything 搜索范围会被限制在该目录及其子目录。
 # - 建议按日期建子目录（如 20240116 ），便于归档与日志匹配。
-ROOT_DIR = D:\BaiduSyncdisk\底单照片
+ROOT_DIR = D:\Photos
 
 # Everything SDK 的 DLL 路径（通常是 Everything64.dll）。
 # - 路径必须存在，否则启动时报错。
@@ -44,8 +44,8 @@ BASIC_AUTH_PASS =
 # - WORKER_RETRY_INTERVAL_SECONDS：每次重试的间隔秒数。
 # - WORKER_PROMPT_TIMEOUT_SECONDS：上报失败后等待用户输入的秒数（超时默认继续）。
 # - 若不使用 Worker，可留空。
-WORKER_UPDATE_URL = https://dev.226686.xyz/update
-WORKER_TOKEN = d35sGHnsjWcMLMrS8tZ5AV50EInhUnlm
+WORKER_UPDATE_URL =
+WORKER_TOKEN =
 WORKER_RETRY_TIMES = 5
 WORKER_RETRY_INTERVAL_SECONDS = 2
 WORKER_PROMPT_TIMEOUT_SECONDS = 5
@@ -57,5 +57,5 @@ AUTO_START = false
 # 自动更新（Windows 可用）
 # - true 表示启动时检查更新，false 表示关闭
 # - UPDATE_MANIFEST_URL：manifest.json 的地址
-AUTO_UPDATE = true
-UPDATE_MANIFEST_URL = http://127.0.0.1:9000/manifest.json
+AUTO_UPDATE = false
+UPDATE_MANIFEST_URL =
