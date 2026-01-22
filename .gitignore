@@ -76,3 +76,4 @@ Thumbs.db
 settings_local.py
 config_local.py
 local_settings.py
+config.txt
