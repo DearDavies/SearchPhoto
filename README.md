@@ -1,5 +1,9 @@
 # SearchPhoto
 
+## 开发背景
+
+家里有较大的快递查询需求，以往的查询动作高度依赖电脑。但现在，人手一台手机是常态，于是打算开发一个小工具，可以直接在手机网页上执行查单。
+
 ## 项目简介
 
 本项目提供一个局域网可访问的照片查询服务：输入单号即可查看底单与人脸照片。后端基于 Everything SDK 做文件检索，前端为内置 HTML 页面。可选集成 Cloudflare Worker，用于在手机端快速跳转到当前局域网地址。
@@ -20,10 +24,12 @@
 
 ## 依赖与环境
 
-- Windows
-- Everything 已安装并运行（提供 `Everything64.dll`）
-- Python 3.10+（开发/源码运行）
+- Windows（建议 Windows 10/11，托盘/自启动/自动更新依赖 Windows）
+- Everything 已安装并运行（需要 `Everything64.dll`，且 Everything 必须在后台运行）
+- Python 3.10+（源码运行需要）
 - 依赖库：`flask`
+- 打包依赖（可选）：`pyinstaller`
+- 更新清单脚本（可选）：PowerShell 5.1+（`generate_manifest.ps1`）
 
 ## 快速开始
 
@@ -44,10 +50,10 @@ python SearchPhoto.py
 - `MIN_NO_LEN`：单号最小长度
 - `SLIP_EXTS`：底单扩展名列表
 - `FACE_EXTS`：人脸扩展名列表
-- `BASIC_AUTH_USER` / `BASIC_AUTH_PASS`：Basic Auth 账号密码  
+- `BASIC_AUTH_USER` / `BASIC_AUTH_PASS`：Basic Auth 账号密码
 - `WORKER_UPDATE_URL` / `WORKER_TOKEN`：Worker 上报地址与令牌（可选）
-- `WORKER_RETRY_TIMES`：上报失败重试次数 
-- `WORKER_RETRY_INTERVAL_SECONDS`：每次重试间隔秒数 
+- `WORKER_RETRY_TIMES`：上报失败重试次数
+- `WORKER_RETRY_INTERVAL_SECONDS`：每次重试间隔秒数
 - `WORKER_PROMPT_TIMEOUT_SECONDS`：等待用户选择的秒数（超时默认继续）
 - `AUTO_START`：开机自启动（Windows 可用）
 - `AUTO_UPDATE`：自动更新开关（Windows 可用）

@@ -378,7 +378,7 @@ def _check_and_apply_update() -> bool:
     exe_dir = os.path.dirname(sys.executable)
     new_path = os.path.join(exe_dir, "SearchPhoto.new.exe")
     target_path = sys.executable
-    backup_name = f"SearchPhoto_旧版本_{_sanitize_version_for_filename(APP_VERSION)}.exe"
+    backup_name = f"SearchPhoto_旧版本_{_sanitize_version_for_filename(APP_VERSION)}.exe.backup"
     backup_path = os.path.join(exe_dir, backup_name)
 
     print(f"[信息] 发现新版本：{remote_version}，开始下载更新包。")
@@ -551,7 +551,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
