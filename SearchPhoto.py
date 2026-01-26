@@ -551,7 +551,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -1183,29 +1183,36 @@ def _report_worker_update() -> None:
     # 重试配置（来自 config.txt）
     max_attempts = WORKER_RETRY_TIMES
     retry_interval_seconds = WORKER_RETRY_INTERVAL_SECONDS
+    # 局域网未就绪时的等待时间（秒）
+    lan_wait_seconds = 5
 
-    # 尝试上报，失败则重试
-    for attempt in range(1, max_attempts + 1):
+    # 尝试上报，失败则重试（获取 IP 不计入尝试次数）
+    attempt = 1
+    while attempt <= max_attempts:
         # 获取当前局域网 IP
         ip = _get_lan_ip()
         if not ip:
-            print(f"[警告] 未获取到局域网 IP（第 {attempt}/{max_attempts} 次），稍后重试。")
-        else:
-            try:
-                # 真正发起上报
-                _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
-                print(f"[信息] 已上报局域网地址到 Worker：{ip}:{PORT}")
-                return
-            except urllib.error.HTTPError as exc:
-                # Worker 返回 4xx/5xx
-                body = exc.read().decode("utf-8", errors="replace")
-                print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：HTTP {exc.code} {body}")
-            except urllib.error.URLError as exc:
-                # 网络连接失败等
-                print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
+            print(f"[警告] 未获取到局域网 IP（不计入上报次数），{lan_wait_seconds} 秒后重试。")
+            time.sleep(lan_wait_seconds)
+            continue
 
+        try:
+            # 真正发起上报
+            _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
+            print(f"[信息] 已上报局域网地址到 Worker：{ip}:{PORT}")
+            return
+        except urllib.error.HTTPError as exc:
+            # Worker 返回 4xx/5xx
+            body = exc.read().decode("utf-8", errors="replace")
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：HTTP {exc.code} {body}")
+        except urllib.error.URLError as exc:
+            # 网络连接失败等
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
+
+        # 仅上报失败才计入次数
+        attempt += 1
         # 最后一次失败不再等待
-        if attempt < max_attempts:
+        if attempt <= max_attempts:
             time.sleep(retry_interval_seconds)
 
     # 全部失败后提示用户选择
