@@ -551,7 +551,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.6.3"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -1850,7 +1850,7 @@ def find_matches(no: str) -> list[dict]:
     功能作用：查找单号对应的候选文件，并按时间排序。
     参数意义：
       - no: 单号字符串。
-    返回值：候选列表，每个元素包含 name/slip/face/mtime。
+    返回值：候选列表，每个元素包含 name/dir/slip/face/mtime/slip_path/face_path。
     """
     no = (no or "").strip()
     if not no or len(no) < MIN_NO_LEN:
@@ -1890,11 +1890,27 @@ def find_matches(no: str) -> list[dict]:
                 mtime = None
         else:
             mtime = log_ts
-        item = items.get(name)
+        # 使用“路径+文件名（无扩展名）”作为唯一键，避免同名跨目录被合并
+        path_key = os.path.normcase(os.path.abspath(os.path.join(dir_path, name)))
+        item = items.get(path_key)
         if not item:
             # 同名文件合并为一个候选项
-            item = {"name": name, "slip": False, "face": False, "mtime": mtime}
-            items[name] = item
+            try:
+                rel_dir = os.path.relpath(dir_path, ROOT_DIR)
+            except ValueError:
+                rel_dir = dir_path
+            if rel_dir in (".", ""):
+                rel_dir = os.path.basename(dir_path) or dir_path
+            item = {
+                "name": name,
+                "dir": rel_dir,
+                "slip": False,
+                "face": False,
+                "mtime": mtime,
+                "slip_path": "",
+                "face_path": "",
+            }
+            items[path_key] = item
             ordered.append(item)
         # 更新更晚的时间戳
         if mtime is not None and (item.get("mtime") is None or mtime > item["mtime"]):
@@ -1902,8 +1918,10 @@ def find_matches(no: str) -> list[dict]:
         # 标记底单/人脸是否存在
         if ext in SLIP_EXTS:
             item["slip"] = True
+            item["slip_path"] = path
         elif ext in FACE_EXTS:
             item["face"] = True
+            item["face_path"] = path
 
     # 将无时间的放在最后，按时间倒序
     ordered.sort(key=lambda item: (item.get("mtime") is None, -(item.get("mtime") or 0)))
@@ -2011,7 +2029,8 @@ function renderList(items){
     if(item.slip) badges.push('<span class="badge">底单</span>');
     if(item.face) badges.push('<span class="badge">人脸</span>');
     const timeText = item.mtime ? new Date(item.mtime * 1000).toLocaleString() : "";
-    row.innerHTML = `<div class="item-name">${escapeHtml(item.name)}</div><div class="item-meta"><div class="item-time">${escapeHtml(timeText)}</div><div>${badges.join("")}</div></div>`;
+    const dirText = item.dir ? `目录：${escapeHtml(item.dir)}` : "";
+    row.innerHTML = `<div class="item-name"><div>${escapeHtml(item.name)}</div>${dirText ? `<div class="muted">${dirText}</div>` : ""}</div><div class="item-meta"><div class="item-time">${escapeHtml(timeText)}</div><div>${badges.join("")}</div></div>`;
     row.addEventListener('click', () => showItem(item));
     listBody.appendChild(row);
   });
@@ -2020,12 +2039,18 @@ function renderList(items){
 // 函数名：showItem
 // 功能作用：展示单个候选项对应的图片（底单/人脸）。
 // 参数意义：
-//   - item: 候选对象（含 name/slip/face/mtime）。
+//   - item: 候选对象（含 name/dir/slip/face/mtime/slip_path/face_path）。
 function showItem(item){
   resultEl.style.display="block";
   rtitle.innerHTML = `<b>单号：</b>${escapeHtml(item.name)}`;
-  slipImg.src = item.slip ? `/img/slip/${encodeURIComponent(item.name)}?t=${Date.now()}` : "";
-  faceImg.src = item.face ? `/img/face/${encodeURIComponent(item.name)}?t=${Date.now()}` : "";
+  const slipPath = item.slip_path || "";
+  const facePath = item.face_path || "";
+  slipImg.src = (item.slip && slipPath)
+    ? `/img/slip/${encodeURIComponent(item.name)}?path=${encodeURIComponent(slipPath)}&t=${Date.now()}`
+    : "";
+  faceImg.src = (item.face && facePath)
+    ? `/img/face/${encodeURIComponent(item.name)}?path=${encodeURIComponent(facePath)}&t=${Date.now()}`
+    : "";
   if(!item.slip) slipImg.alt = "未找到底单照片";
   else slipImg.alt = "";
   if(!item.face) faceImg.alt = "未找到人脸照片";
@@ -2214,14 +2239,30 @@ def get_img(kind: str, no: str):
     if len(no) < MIN_NO_LEN:
         abort(400)
 
-    try:
-        # 查询底单与人脸路径
-        slip, face = find_slip_and_face(no)
-    except Exception:
-        abort(500)
-
-    # 按类型选择对应图片路径
-    path = slip if kind == "slip" else face
+    # 优先使用前端传入的具体路径（用于同名跨目录的场景）
+    path_param = (request.args.get("path") or "").strip()
+    if path_param:
+        # 统一路径格式，避免大小写/相对路径导致校验失效
+        root_abs = os.path.normcase(os.path.abspath(ROOT_DIR))
+        path_abs = os.path.normcase(os.path.abspath(path_param))
+        # 路径必须在 ROOT_DIR 下，防止越权访问其他文件
+        if not (path_abs == root_abs or path_abs.startswith(root_abs + os.sep)):
+            abort(403)
+        # 按类型校验扩展名是否匹配
+        ext = os.path.splitext(path_abs)[1].lower().lstrip(".")
+        if kind == "slip" and ext not in SLIP_EXTS:
+            abort(404)
+        if kind == "face" and ext not in FACE_EXTS:
+            abort(404)
+        path = path_abs
+    else:
+        try:
+            # 查询底单与人脸路径（兼容旧请求）
+            slip, face = find_slip_and_face(no)
+        except Exception:
+            abort(500)
+        # 按类型选择对应图片路径
+        path = slip if kind == "slip" else face
     if not path or not os.path.isfile(path):
         abort(404)
 
