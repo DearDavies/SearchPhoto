@@ -12,6 +12,7 @@ import configparser
 import json
 import hashlib
 import socket
+import http.client
 import urllib.error
 import urllib.request
 import subprocess
@@ -551,7 +552,7 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
 # 应用版本
-APP_VERSION = "0.6.3"
+APP_VERSION = "0.6.4"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -1205,6 +1206,9 @@ def _report_worker_update() -> None:
             # Worker 返回 4xx/5xx
             body = exc.read().decode("utf-8", errors="replace")
             print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：HTTP {exc.code} {body}")
+        except http.client.RemoteDisconnected as exc:
+            # 远端直接断开连接，未返回任何响应
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
         except urllib.error.URLError as exc:
             # 网络连接失败等
             print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
