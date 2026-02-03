@@ -540,6 +540,8 @@ WORKER_TOKEN = _CONFIG["WORKER_TOKEN"]
 WORKER_RETRY_TIMES = _CONFIG["WORKER_RETRY_TIMES"]
 WORKER_RETRY_INTERVAL_SECONDS = _CONFIG["WORKER_RETRY_INTERVAL_SECONDS"]
 WORKER_PROMPT_TIMEOUT_SECONDS = _CONFIG["WORKER_PROMPT_TIMEOUT_SECONDS"]
+# Worker 局域网 IP 定时检测间隔（秒）
+WORKER_IP_CHECK_INTERVAL_SECONDS = 60
 # 开机自启动开关
 AUTO_START = _CONFIG["AUTO_START"]
 # 自动更新配置
@@ -551,8 +553,11 @@ ALLOWED_EXTS = SLIP_EXTS | FACE_EXTS
 # 日志缓存与锁（避免重复解析）
 DATE_LOG_CACHE = {}
 DATE_LOG_LOCK = threading.Lock()
+# Worker 上报状态与锁（避免并发上报）
+WORKER_REPORT_LOCK = threading.Lock()
+WORKER_LAST_REPORTED_IP = ""
 # 应用版本
-APP_VERSION = "0.6.4"
+APP_VERSION = "0.6.5"
 
 # ======================
 # Everything SDK 常量（来自 voidtools 文档/示例）
@@ -707,7 +712,8 @@ if TRAY_SUPPORTED:
 
     TRAY_MENU_OPEN = 1001
     TRAY_MENU_SHOW = 1002
-    TRAY_MENU_EXIT = 1003
+    TRAY_MENU_REPORT = 1003
+    TRAY_MENU_EXIT = 1004
 
     _TRAY_CLASS_NAME = "SearchPhotoTrayWindow"
     _TRAY_TOOLTIP = "SearchPhoto 服务运行中"
@@ -874,10 +880,11 @@ if TRAY_SUPPORTED:
         参数意义：无
         返回值：菜单句柄。
         """
-        # 菜单包含“打开网页”“显示窗口”和“退出”
+        # 菜单包含“打开网页”“显示窗口”“重新上报”和“退出”
         hmenu = user32.CreatePopupMenu()
         user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_OPEN, "打开网页")
         user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_SHOW, "显示窗口")
+        user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_REPORT, "重新上报")
         user32.AppendMenuW(hmenu, MF_STRING, TRAY_MENU_EXIT, "退出")
         return hmenu
 
@@ -894,6 +901,9 @@ if TRAY_SUPPORTED:
             _open_lan_url()
         elif command_id == TRAY_MENU_SHOW:
             _show_console_window()
+        elif command_id == TRAY_MENU_REPORT:
+            # 手动触发重新上报，避免阻塞托盘消息线程
+            threading.Thread(target=_manual_report_worker_update, daemon=True).start()
         elif command_id == TRAY_MENU_EXIT:
             # 退出前清理托盘图标
             if _TRAY_HWND:
@@ -1170,10 +1180,72 @@ def _post_worker_update(update_url: str, token: str, ip: str, port: int) -> None
         resp.read()
 
 
+def _try_report_worker_update(ip: str, max_attempts: int, retry_interval_seconds: int, reason: str) -> bool:
+    """
+    函数名：_try_report_worker_update
+    功能作用：按指定次数尝试上报 Worker，并输出对应的日志信息。
+    参数意义：
+      - ip: 当前局域网 IP。
+      - max_attempts: 最大重试次数。
+      - retry_interval_seconds: 每次失败后的等待秒数。
+      - reason: 上报原因说明（用于日志提示）。
+    返回值：True 表示上报成功，False 表示全部失败。
+    """
+    # 保障至少尝试 1 次
+    if max_attempts <= 0:
+        max_attempts = 1
+    attempt = 1
+    while attempt <= max_attempts:
+        try:
+            # 并发上报互斥，避免多个线程同时请求
+            with WORKER_REPORT_LOCK:
+                _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
+            print(f"[信息] {reason}，已上报局域网地址到 Worker：{ip}:{PORT}")
+            return True
+        except urllib.error.HTTPError as exc:
+            # Worker 返回 4xx/5xx
+            body = exc.read().decode("utf-8", errors="replace")
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：HTTP {exc.code} {body}")
+        except http.client.RemoteDisconnected as exc:
+            # 远端直接断开连接，未返回任何响应
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
+        except urllib.error.URLError as exc:
+            # 网络连接失败等
+            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
+        # 失败后再决定是否等待并继续
+        attempt += 1
+        if attempt <= max_attempts:
+            time.sleep(retry_interval_seconds)
+    return False
+
+
+def _manual_report_worker_update() -> None:
+    """
+    函数名：_manual_report_worker_update
+    功能作用：手动触发 Worker 上报，用于托盘“重新上报”菜单。
+    参数意义：无
+    返回值：无
+    """
+    # 未配置更新地址时直接提示
+    if not WORKER_UPDATE_URL:
+        print("[警告] 未配置 Worker 上报地址，无法重新上报。")
+        return
+    # 获取当前局域网 IP
+    ip = _get_lan_ip()
+    if not ip:
+        print("[警告] 未获取到局域网 IP，无法重新上报。")
+        return
+    # 执行一次上报（手动触发不使用重试配置）
+    if _try_report_worker_update(ip, 1, 0, "手动触发重新上报"):
+        global WORKER_LAST_REPORTED_IP
+        WORKER_LAST_REPORTED_IP = ip
+
+
 def _report_worker_update() -> None:
     """
     函数名：_report_worker_update
     功能作用：读取配置并尝试上报 Worker，失败时重试并提示用户选择。
+    同时定时检测局域网 IP 变化，变化后自动重新上报。
     参数意义：无
     返回值：无
     """
@@ -1186,10 +1258,12 @@ def _report_worker_update() -> None:
     retry_interval_seconds = WORKER_RETRY_INTERVAL_SECONDS
     # 局域网未就绪时的等待时间（秒）
     lan_wait_seconds = 5
+    # 定时检测间隔（秒）
+    check_interval_seconds = WORKER_IP_CHECK_INTERVAL_SECONDS
 
-    # 尝试上报，失败则重试（获取 IP 不计入尝试次数）
-    attempt = 1
-    while attempt <= max_attempts:
+    # 尝试首次上报，失败则重试（获取 IP 不计入尝试次数）
+    global WORKER_LAST_REPORTED_IP
+    while True:
         # 获取当前局域网 IP
         ip = _get_lan_ip()
         if not ip:
@@ -1197,36 +1271,34 @@ def _report_worker_update() -> None:
             time.sleep(lan_wait_seconds)
             continue
 
-        try:
-            # 真正发起上报
-            _post_worker_update(WORKER_UPDATE_URL, WORKER_TOKEN, ip, PORT)
-            print(f"[信息] 已上报局域网地址到 Worker：{ip}:{PORT}")
-            return
-        except urllib.error.HTTPError as exc:
-            # Worker 返回 4xx/5xx
-            body = exc.read().decode("utf-8", errors="replace")
-            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：HTTP {exc.code} {body}")
-        except http.client.RemoteDisconnected as exc:
-            # 远端直接断开连接，未返回任何响应
-            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
-        except urllib.error.URLError as exc:
-            # 网络连接失败等
-            print(f"[警告] Worker 上报失败（第 {attempt}/{max_attempts} 次）：{exc}")
+        # 使用统一的重试逻辑上报
+        if _try_report_worker_update(ip, max_attempts, retry_interval_seconds, "启动上报"):
+            WORKER_LAST_REPORTED_IP = ip
+            break
 
-        # 仅上报失败才计入次数
-        attempt += 1
-        # 最后一次失败不再等待
-        if attempt <= max_attempts:
-            time.sleep(retry_interval_seconds)
+        # 全部失败后提示用户选择
+        action = _prompt_report_failure_action(timeout_seconds=WORKER_PROMPT_TIMEOUT_SECONDS)
+        if action == "exit":
+            # 用户选择退出，直接结束进程
+            print("[信息] 已选择退出，请重新启动程序后再尝试上报。")
+            os._exit(0)
+        # 默认或选择继续时不影响主服务运行，进入定时检测
+        print("[信息] 继续运行（上报失败）。")
+        break
 
-    # 全部失败后提示用户选择
-    action = _prompt_report_failure_action(timeout_seconds=WORKER_PROMPT_TIMEOUT_SECONDS)
-    if action == "exit":
-        # 用户选择退出，直接结束进程
-        print("[信息] 已选择退出，请重新启动程序后再尝试上报。")
-        os._exit(0)
-    # 默认或选择继续时不影响主服务运行
-    print("[信息] 继续运行（上报失败）。")
+    # 定时检测局域网 IP 是否发生变化
+    while True:
+        time.sleep(check_interval_seconds)
+        ip = _get_lan_ip()
+        if not ip:
+            print(f"[警告] 未获取到局域网 IP，{check_interval_seconds} 秒后重试。")
+            continue
+        # IP 未变化则跳过
+        if ip == WORKER_LAST_REPORTED_IP:
+            continue
+        # IP 变化后尝试重新上报
+        if _try_report_worker_update(ip, max_attempts, retry_interval_seconds, "检测到局域网 IP 变化"):
+            WORKER_LAST_REPORTED_IP = ip
 
 
 def _prompt_report_failure_action(timeout_seconds: int = 10) -> str:
